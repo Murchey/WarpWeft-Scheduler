@@ -416,6 +416,11 @@ function validateData(data) {
       const adjustment = adjustmentLabel(item);
       if (!['move', 'swap', 'substitute', 'cancel'].includes(item.type)) return '调代课记录「' + adjustment + '」的类型无效';
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(item.date || ''))) return '调代课记录「' + adjustment + '」的日期无效';
+      if (item.status !== 'active' && item.status !== 'revoked') return '调代课记录「' + adjustment + '」的状态无效';
+      // 已撤销的记录只是审计留痕，不再作用于课表。它引用的旧条目在候选课表
+      // 被清空（改基础资料后必然发生）之后就不存在了，若继续校验会让工作区
+      // 永远保存失败——「撤销」必须等于「不再挡路」。
+      if (item.status === 'revoked') continue;
       if (!slotIds.has(item.slotId)) return '调代课记录「' + adjustment + '」引用了不存在的时间段';
       if (!classIds.has(item.classId)) return '调代课记录「' + adjustment + '」引用了不存在的班级';
       if (item.type === 'move' && !slotIds.has(item.targetSlotId || '')) return '调代课记录「' + adjustment + '」的调课目标时间无效';
@@ -430,7 +435,6 @@ function validateData(data) {
       }
       if (item.type === 'substitute' && !teacherIdsForAdjustment.has(item.substituteTeacherId || '')) return '调代课记录「' + adjustment + '」的代课教师「' + teacherLabel(item.substituteTeacherId) + '」不存在';
       if (item.roomId && !roomIds.has(item.roomId)) return '调代课记录「' + adjustment + '」引用了不存在的教室';
-      if (item.status !== 'active' && item.status !== 'revoked') return '调代课记录「' + adjustment + '」的状态无效';
     }
   }
   if (data.lessonLogs !== undefined) {

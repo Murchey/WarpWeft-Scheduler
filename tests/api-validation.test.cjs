@@ -272,3 +272,28 @@ test('API accepts subject time preferences and the new soft objective', () => {
   data.subjects[0].preference = 'evening';
   assert.match(validateData(data), /时段偏好无效/);
 });
+
+test('已撤销的调代课记录不再参与课表引用校验', () => {
+  // 撤销 = 不再作用于课表。它的原条目在候选课表被清空后就不存在了，
+  // 若继续校验会让工作区永远保存失败（真实现场就是「数据改成 v5 后保存失败」）。
+  const data = {
+    classes: [{ id: 'c1', name: '一班' }], teachers: [{ id: 't1', name: '王老师' }],
+    subjects: [{ id: 's1', name: '数学' }],
+    rooms: [{ id: 'r1', name: '教室', capacity: 30 }],
+    timeSlots: [{ id: 'slot-1', day: 1, period: 1 }, { id: 'slot-2', day: 2, period: 1 }],
+    coursePlans: [{ id: 'p1', classId: 'c1', teacherId: 't1', subjectId: 's1', weeklyPeriods: 2 }],
+    candidate: { entries: [] },
+    adjustments: [{
+      id: 'a1', date: '2026-10-19', type: 'swap', slotId: 'slot-1', classId: 'c1',
+      originalEntryId: 'gone-1', targetDate: '2026-10-20', targetSlotId: 'slot-2', targetEntryId: 'gone-2',
+      createdAt: '2026-10-18T00:00:00.000Z', status: 'revoked',
+    }],
+  };
+  assert.equal(validateData(data), null, '撤销的记录不该阻止保存');
+  // 同一份记录改成 active 就必须重新被拦住。
+  data.adjustments[0].status = 'active';
+  assert.match(validateData(data), /对调课程不存在/);
+  // 状态本身仍然要校验。
+  data.adjustments[0].status = 'unknown';
+  assert.match(validateData(data), /状态无效/);
+});

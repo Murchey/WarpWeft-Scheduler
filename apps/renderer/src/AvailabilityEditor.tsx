@@ -289,13 +289,12 @@ function AvailabilityEditor({ data, commit }: { data: SchoolData; commit: Commit
                                     className={'availability-grid-cell' + (blocked ? ' is-blocked' : '')}
                                     aria-pressed={blocked}
                                     aria-label={teacher.name + ' ' + (DAY_LABELS[day - 1] ?? '') + ' 第' + period + '节'}
-                                    onPointerDown={() => {
-                                      setPainting(true);
-                                      writeCell(teacher.id, slot.id, !blocked);
-                                    }}
+                                    onPointerDown={() => setPainting(true)}
                                     onPointerEnter={() => {
+                                      // 拖动刷选只做「加禁排」，回拖不会把已经点掉的格子再点亮。
                                       if (painting) writeCell(teacher.id, slot.id, true);
                                     }}
+                                    onClick={() => writeCell(teacher.id, slot.id, !blocked)}
                                   >
                                     {blocked ? '禁' : ''}
                                   </button>

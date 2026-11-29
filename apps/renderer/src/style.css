@@ -1432,6 +1432,7 @@ html[data-theme='dark'] .tt-warning.is-danger{background:#2b1717;color:#fca5a5}
 .import-feedback{display:flex;align-items:flex-start;gap:10px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--rule);border-radius:8px;font-size:12px;line-height:1.6;white-space:pre-wrap}
 .import-feedback.is-success{border-color:#2f7d4f;background:rgba(47,125,79,.08);color:var(--ink)}
 .import-feedback.is-error{border-color:var(--danger);background:rgba(173,49,40,.08);color:var(--ink)}
+.import-feedback.is-warning{border-color:var(--signal);background:rgba(232,220,24,.12);color:var(--ink)}
 .import-feedback span{flex:1;min-width:0;word-break:break-word}
 .import-feedback-close{flex:none;border:0;background:transparent;color:var(--muted);font-size:16px;line-height:1;cursor:pointer;padding:0 2px}
 .import-feedback-close:hover{color:var(--ink)}

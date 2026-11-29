@@ -1133,3 +1133,130 @@ export function teacherTimeRowsOf(
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name) || a.days[0] - b.days[0]);
 }
+
+
+/** 「走班组」表的一行 → ElectiveGroup；无法解析的字段记在 issues 里。 */
+export interface ElectiveSheetLookups {
+  classByName: Map<string, { id: string; name: string }>;
+  subjectByName: Map<string, { id: string; name: string }>;
+  teacherByName: Map<string, { id: string; name: string }>;
+  findSlot: (text: string) => { id: string } | undefined;
+}
+
+export interface ParsedElectiveGroup {
+  id: string;
+  name: string;
+  subjectId: string;
+  weeklyPeriods: number;
+  classIds: string[];
+  blocks: { id: string; name: string; teacherId: string; roomType?: string; subjectId?: string }[];
+  fixedSlotIds?: string[];
+}
+
+/**
+ * 解析「走班组」表。格式约定见导入模板的说明表：
+ * 名称 / 学科 / 每周节数 / 参与班级（、分隔）/ 固定时间（；分隔）/
+ * 并行班（名称:教师:学科:教室类型，多组用；分隔）。
+ *
+ * 拆班就是「1 个班 + 多个并行班」，班会/合班就是「多个班 + 1 个并行班」，
+ * 并行班可以各自写不同学科——这正是用户「两位老师同时上不同学科」的表达方式。
+ */
+export function parseElectiveRows(
+  rows: ImportRow[],
+  lookups: ElectiveSheetLookups,
+  makeId: (prefix: string) => string,
+): { groups: ParsedElectiveGroup[]; issues: string[] } {
+  const groups: ParsedElectiveGroup[] = [];
+  const issues: string[] = [];
+  const text = (value: unknown) => String(value ?? '').trim();
+  const splitList = (value: string) => value.split(/[;；]+/).map((item) => item.trim()).filter(Boolean);
+
+  for (const row of rows) {
+    const v = row.values;
+    if (!Object.values(v).some((value) => text(value) !== '')) continue;
+    const name = text(v['名称'] ?? v['走班组名称'] ?? v['name']);
+    const subjectName = text(v['学科'] ?? v['subject']);
+    const subject = lookups.subjectByName.get(subjectName.toLowerCase());
+    if (!subject) {
+      issues.push('走班组 第' + row.row + '行学科不存在：' + (subjectName || '（空）'));
+      continue;
+    }
+    const weeklyPeriods = Number(text(v['每周节数'] ?? v['周课时'] ?? v['weeklyPeriods']));
+    if (!Number.isInteger(weeklyPeriods) || weeklyPeriods <= 0) {
+      issues.push('走班组 第' + row.row + '行每周节数必须为正整数');
+      continue;
+    }
+
+    const classIds: string[] = [];
+    let missingClass = '';
+    for (const className of text(v['参与班级'] ?? v['班级'] ?? v['classIds']).split(/[,，;；、]+/).map((item) => item.trim()).filter(Boolean)) {
+      const klass = lookups.classByName.get(className.toLowerCase());
+      if (!klass) { missingClass = className; break; }
+      if (!classIds.includes(klass.id)) classIds.push(klass.id);
+    }
+    if (missingClass) {
+      issues.push('走班组 第' + row.row + '行参与班级不存在：' + missingClass);
+      continue;
+    }
+    if (classIds.length === 0) {
+      issues.push('走班组 第' + row.row + '行至少需要一个参与班级');
+      continue;
+    }
+
+    const fixedSlotIds: string[] = [];
+    const fixedText = text(v['固定时间'] ?? v['fixedSlotIds']);
+    if (fixedText) {
+      let missingSlot = '';
+      for (const part of splitList(fixedText)) {
+        const slot = lookups.findSlot(part);
+        if (!slot) { missingSlot = part; break; }
+        if (!fixedSlotIds.includes(slot.id)) fixedSlotIds.push(slot.id);
+      }
+      if (missingSlot) {
+        issues.push('走班组 第' + row.row + '行固定时间不存在：' + missingSlot);
+        continue;
+      }
+      if (fixedSlotIds.length > weeklyPeriods) {
+        issues.push('走班组 第' + row.row + '行固定时间有 ' + fixedSlotIds.length + ' 节，超过每周节数 ' + weeklyPeriods + ' 节');
+        continue;
+      }
+    }
+
+    const blockText = text(v['并行班'] ?? v['并行班（名称:教师:学科:教室类型，多组用；分隔）'] ?? v['blocks']);
+    const blocks: ParsedElectiveGroup['blocks'] = [];
+    let blockProblem = '';
+    for (const part of splitList(blockText)) {
+      const [blockName, teacherName, blockSubjectName, blockRoomType] = part.split(/[:：]/).map((item) => item.trim());
+      const teacher = lookups.teacherByName.get((teacherName ?? '').toLowerCase());
+      if (!teacher) { blockProblem = '教师不存在：' + (teacherName || '（空）'); break; }
+      const blockSubject = blockSubjectName ? lookups.subjectByName.get(blockSubjectName.toLowerCase()) : undefined;
+      if (blockSubjectName && !blockSubject) { blockProblem = '学科不存在：' + blockSubjectName; break; }
+      blocks.push({
+        id: makeId('block'),
+        name: blockName || '并行班',
+        teacherId: teacher.id,
+        roomType: blockRoomType || '',
+        ...(blockSubject ? { subjectId: blockSubject.id } : {}),
+      });
+    }
+    if (blockProblem) {
+      issues.push('走班组 第' + row.row + '行并行班' + blockProblem);
+      continue;
+    }
+    if (blocks.length === 0) {
+      issues.push('走班组 第' + row.row + '行至少需要一个并行班');
+      continue;
+    }
+
+    groups.push({
+      id: makeId('elective'),
+      name: name || '走班组 ' + (groups.length + 1),
+      subjectId: subject.id,
+      weeklyPeriods,
+      classIds,
+      blocks,
+      ...(fixedSlotIds.length ? { fixedSlotIds } : {}),
+    });
+  }
+  return { groups, issues };
+}

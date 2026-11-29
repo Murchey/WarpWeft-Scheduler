@@ -348,3 +348,55 @@ test('走班组表随模板导出，并能被导入解析回来', async () => {
   const parsed = readWorkbookWithMeta(bytes);
   assert.equal(parsed.rows.some((row) => row.sheet === '走班组' && row.values['名称'] === '全校班会'), true);
 });
+
+test('走班组表解析：班会/拆班/固定时间/并行班分学科', async () => {
+  const { parseElectiveRows } = await loadModule();
+  const classByName = new Map([['七年级1班', { id: 'c1', name: '七年级1班' }], ['七年级2班', { id: 'c2', name: '七年级2班' }]]);
+  const subjectByName = new Map([['班会', { id: 's1', name: '班会' }], ['政治选', { id: 's2', name: '政治选' }], ['地理选', { id: 's3', name: '地理选' }]]);
+  const teacherByName = new Map([['王老师', { id: 't1', name: '王老师' }], ['沈老师', { id: 't2', name: '沈老师' }], ['蓟老师', { id: 't3', name: '蓟老师' }]]);
+  const findSlot = (text) => (text === '周四 第7节' ? { id: 'thu7' } : undefined);
+  let counter = 0;
+  const makeId = (prefix) => prefix + '-' + (++counter);
+  const rows = [
+    { sheet: '走班组', row: 2, values: { 名称: '全校班会', 学科: '班会', 每周节数: 1, 参与班级: '七年级1班、七年级2班', 固定时间: '周四 第7节', 并行班: '班会:王老师' } },
+    { sheet: '走班组', row: 3, values: { 名称: '政治/地理拆班', 学科: '政治选', 每周节数: 2, 参与班级: '七年级1班', 固定时间: '', 并行班: '政治:沈老师:政治选；地理:蓟老师:地理选' } },
+    { sheet: '走班组', row: 4, values: { 名称: '坏行', 学科: '不存在的学科', 每周节数: 1, 参与班级: '七年级1班', 并行班: '班会:王老师' } },
+  ];
+  const { groups, issues } = parseElectiveRows(rows, { classByName, subjectByName, teacherByName, findSlot }, makeId);
+  assert.equal(groups.length, 2);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /第4行学科不存在/);
+
+  const meeting = groups[0];
+  assert.equal(meeting.name, '全校班会');
+  assert.deepEqual(meeting.classIds, ['c1', 'c2']);
+  assert.deepEqual(meeting.fixedSlotIds, ['thu7']);
+  assert.equal(meeting.blocks.length, 1);
+  assert.equal(meeting.blocks[0].teacherId, 't1');
+  assert.equal(meeting.blocks[0].subjectId, undefined, '未写学科时沿用组学科');
+
+  const split = groups[1];
+  assert.equal(split.weeklyPeriods, 2);
+  assert.equal(split.fixedSlotIds, undefined);
+  assert.deepEqual(split.blocks.map((b) => b.subjectId), ['s2', 's3'], '两个并行班可以上不同学科');
+  assert.deepEqual(split.blocks.map((b) => b.teacherId), ['t2', 't3']);
+});
+
+test('走班组表解析：拒绝超出每周节数的固定时间与空并行班', async () => {
+  const { parseElectiveRows } = await loadModule();
+  const classByName = new Map([['一班', { id: 'c1', name: '一班' }]]);
+  const subjectByName = new Map([['班会', { id: 's1', name: '班会' }]]);
+  const teacherByName = new Map([['王老师', { id: 't1', name: '王老师' }]]);
+  const findSlot = (text) => ({ id: 'slot-' + text });
+  const rows = [
+    { sheet: '走班组', row: 2, values: { 名称: 'A', 学科: '班会', 每周节数: 1, 参与班级: '一班', 固定时间: '周一 第1节；周一 第2节', 并行班: '班会:王老师' } },
+    { sheet: '走班组', row: 3, values: { 名称: 'B', 学科: '班会', 每周节数: 1, 参与班级: '一班', 并行班: '' } },
+    { sheet: '走班组', row: 4, values: { 名称: 'C', 学科: '班会', 每周节数: 1, 参与班级: '不存在的班', 并行班: '班会:王老师' } },
+  ];
+  const { groups, issues } = parseElectiveRows(rows, { classByName, subjectByName, teacherByName, findSlot }, (p) => p);
+  assert.equal(groups.length, 0);
+  assert.equal(issues.length, 3);
+  assert.match(issues[0], /超过每周节数/);
+  assert.match(issues[1], /至少需要一个并行班/);
+  assert.match(issues[2], /参与班级不存在/);
+});

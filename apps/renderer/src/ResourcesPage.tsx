@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { buildImportTemplate, columnLetterName, normalizeGradeList, readWorkbookWithMeta } from '../../../packages/import-export/src';
-import type { ClassRoom, Commit, CoursePlan, ElectiveBlock, ElectiveGroup, Room, SchoolData, SlotKind, Subject, Teacher, TimeSlot } from './types';
+import { buildImportTemplate, columnLetterName, normalizeGradeList, parseElectiveRows, readWorkbookWithMeta } from '../../../packages/import-export/src';
+import type { ClassRoom, Commit, CoursePlan, Room, SchoolData, SlotKind, Subject, Teacher, TimeSlot } from './types';
 import { DAYS, EditableTable, SectionHeading } from './components';
 import type { Column } from './components';
 import { ResourceWorkspace } from './ResourceWorkspace';
@@ -136,7 +136,7 @@ function ResourcesPage({
   const [importBusy, setImportBusy] = useState(false);
   const importBusyRef = useRef(false);
   const [importDraft, setImportDraft] = useState<{ name: string; base: SchoolData; next: SchoolData; replace: boolean } | null>(null);
-  const [importFeedback, setImportFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [importFeedback, setImportFeedback] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [batchDays, setBatchDays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [batchFrom, setBatchFrom] = useState(1);
   const [batchTo, setBatchTo] = useState(2);
@@ -1032,96 +1032,18 @@ function ResourcesPage({
         next.coursePlans = plans;
       }
       if (electiveSheetFound) {
-        const groups: ElectiveGroup[] = [];
-        const groupIds = new Set<string>();
-        for (const row of electiveRows) {
-          const v = row.values;
-          if (!Object.values(v).some((value) => text(value) !== '')) continue;
-          const name = text(v['名称'] ?? v['走班组名称'] ?? v['name']);
-          const subjectName = text(v['学科'] ?? v['subject']);
-          const subject = subjectByName.get(subjectName.toLowerCase());
-          if (!subject) {
-            issues.push('走班组 第' + row.row + '行学科不存在：' + (subjectName || '（空）'));
-            continue;
-          }
-          const weeklyPeriods = numeric(v['每周节数'] ?? v['周课时'] ?? v['weeklyPeriods']);
-          if (!Number.isInteger(weeklyPeriods) || weeklyPeriods <= 0) {
-            issues.push('走班组 第' + row.row + '行每周节数必须为正整数');
-            continue;
-          }
-          const classText = text(v['参与班级'] ?? v['班级'] ?? v['classIds']);
-          const classIds: string[] = [];
-          let missingClass = '';
-          for (const className of splitClassNames(classText)) {
-            const klass = classByName.get(className.toLowerCase());
-            if (!klass) { missingClass = className; break; }
-            if (!classIds.includes(klass.id)) classIds.push(klass.id);
-          }
-          if (missingClass) {
-            issues.push('走班组 第' + row.row + '行参与班级不存在：' + missingClass);
-            continue;
-          }
-          if (classIds.length === 0) {
-            issues.push('走班组 第' + row.row + '行至少需要一个参与班级');
-            continue;
-          }
-          const fixedSlotIds: string[] = [];
-          const fixedText = text(v['固定时间'] ?? v['fixedSlotIds']);
-          if (fixedText) {
-            let missingSlot = '';
-            for (const part of fixedText.split(/[;；]+/).map((item) => item.trim()).filter(Boolean)) {
-              const slot = findSlot(part);
-              if (!slot) { missingSlot = part; break; }
-              if (!fixedSlotIds.includes(slot.id)) fixedSlotIds.push(slot.id);
-            }
-            if (missingSlot) {
-              issues.push('走班组 第' + row.row + '行固定时间不存在：' + missingSlot);
-              continue;
-            }
-            if (fixedSlotIds.length > weeklyPeriods) {
-              issues.push('走班组 第' + row.row + '行固定时间有 ' + fixedSlotIds.length + ' 节，超过每周节数 ' + weeklyPeriods + ' 节');
-              continue;
-            }
-          }
-          const blockText = text(v['并行班'] ?? v['并行班（名称:教师:学科:教室类型，多组用；分隔）'] ?? v['blocks']);
-          const blocks: ElectiveBlock[] = [];
-          let blockProblem = '';
-          for (const part of blockText.split(/[;；]+/).map((item) => item.trim()).filter(Boolean)) {
-            const [blockName, teacherName, blockSubjectName, blockRoomType] = part.split(/[:：]/).map((item) => item.trim());
-            const teacher = teacherByName.get((teacherName ?? '').toLowerCase());
-            if (!teacher) { blockProblem = '教师不存在：' + (teacherName || '（空）'); break; }
-            const blockSubject = blockSubjectName ? subjectByName.get(blockSubjectName.toLowerCase()) : undefined;
-            if (blockSubjectName && !blockSubject) { blockProblem = '学科不存在：' + blockSubjectName; break; }
-            blocks.push({
-              id: uid('block'),
-              name: blockName || '并行班',
-              teacherId: teacher.id,
-              roomType: blockRoomType || '',
-              ...(blockSubject ? { subjectId: blockSubject.id } : {}),
-            });
-          }
-          if (blockProblem) {
-            issues.push('走班组 第' + row.row + '行并行班' + blockProblem);
-            continue;
-          }
-          if (blocks.length === 0) {
-            issues.push('走班组 第' + row.row + '行至少需要一个并行班');
-            continue;
-          }
-          const id = uid('elective');
-          if (groupIds.has(id)) continue;
-          groupIds.add(id);
-          groups.push({
-            id,
-            name: name || '走班组 ' + (groups.length + 1),
-            subjectId: subject.id,
-            weeklyPeriods,
-            classIds,
-            blocks,
-            ...(fixedSlotIds.length ? { fixedSlotIds } : {}),
-          });
-        }
-        next.electiveGroups = groups;
+        const parsedGroups = parseElectiveRows(
+          electiveRows,
+          {
+            classByName,
+            subjectByName,
+            teacherByName,
+            findSlot,
+          },
+          uid,
+        );
+        issues.push(...parsedGroups.issues);
+        next.electiveGroups = parsedGroups.groups;
       }
       if (teacherTimeSheetFound) {
         const unavailable: { teacherId: string; slotId: string }[] = [];
@@ -1190,7 +1112,7 @@ function ResourcesPage({
       setImportDraft({ name: file.name, base: data, next, replace: replaceOnImport });
       if (ignoredNotes.length > 0) {
         setImportFeedback({
-          tone: 'error',
+          tone: 'warning',
           text:
             '以下内容没有被导入（不影响其他数据）：\n' + ignoredNotes.slice(0, 5).join('\n') +
             (ignoredNotes.length > 5 ? '\n…还有 ' + (ignoredNotes.length - 5) + ' 列' : '') +
