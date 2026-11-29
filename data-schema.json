@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "solverProtocol": "1.0",
   "features": [
     "homeroom",
@@ -13,6 +13,9 @@
     "subjectTimePreferenceMust",
     "subjectNoConsecutive",
     "teacherAvailabilityImport",
-    "projects"
+    "projects",
+    "electiveFixedSlots",
+    "electiveBlockSubjects",
+    "teacherAvailabilityMultiDay"
   ]
 }

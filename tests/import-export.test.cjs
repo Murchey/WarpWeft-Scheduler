@@ -283,3 +283,68 @@ test('example rows from older templates are still skipped after new columns are 
   assert.equal(plans.length, 1);
   assert.equal(plans[0].values['班级'], '一年级1班');
 });
+
+test('表头为空但有内容的列会被记下来提示，而不是静默丢弃', async () => {
+  const { readWorkbookWithMeta, columnLetterName } = await loadModule();
+  const XLSX = require('xlsx');
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['名称*', '年级（选填）', '', ''],
+    ['七年级1班', '七年级', '', '备注：这行没表头'],
+    ['七年级2班', '七年级', '', '学校要求周四第7节开班会'],
+    ['七年级3班', '七年级', '', ''],
+  ]);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, sheet, '班级');
+  const bytes = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  const parsed = readWorkbookWithMeta(bytes);
+  assert.equal(parsed.rows.length, 3);
+  const ignored = parsed.meta.ignoredColumns;
+  assert.ok(Array.isArray(ignored) && ignored.length === 1, '第 3 列（D 列）应被识别');
+  assert.equal(ignored[0].sheet, '班级');
+  assert.equal(ignored[0].column, 3);
+  assert.equal(columnLetterName(3), 'D');
+  assert.equal(ignored[0].samples.length, 2, '只收起真正有内容的行');
+  assert.match(ignored[0].samples[1], /周四第7节/);
+});
+
+test('说明表与 _选项 表不参与「未识别列」检测', async () => {
+  const { buildImportTemplate, readWorkbookWithMeta } = await loadModule();
+  const bytes = await buildImportTemplate();
+  const parsed = readWorkbookWithMeta(bytes);
+  const sheets = new Set((parsed.meta.ignoredColumns ?? []).map((item) => item.sheet));
+  assert.equal(sheets.has('说明'), false);
+  assert.equal(sheets.has('_选项'), false);
+});
+
+test('走班组表随模板导出，并能被导入解析回来', async () => {
+  const { buildImportTemplate, readWorkbookWithMeta } = await loadModule();
+  const source = {
+    classes: [{ id: 'c1', name: '七年级1班' }, { id: 'c2', name: '七年级2班' }],
+    teachers: [{ id: 't1', name: '王老师' }],
+    subjects: [{ id: 's1', name: '班会' }, { id: 's2', name: '政治选' }],
+    timeSlots: [{ id: 'thu7', day: 4, period: 7, label: '周四 第7节' }],
+    rooms: [],
+    electiveGroups: [{
+      id: 'g1', name: '全校班会', subjectId: 's1', weeklyPeriods: 1,
+      classIds: ['c1', 'c2'], fixedSlotIds: ['thu7'],
+      blocks: [{ id: 'b1', name: '班会', teacherId: 't1' }],
+    }],
+  };
+  const bytes = await buildImportTemplate(source, { simplified: true });
+  const XLSX = require('xlsx');
+  const workbook = XLSX.read(Buffer.from(bytes), { type: 'buffer' });
+  assert.ok(workbook.Sheets['走班组'], '简化模式也要有走班组表');
+  const rows = XLSX.utils.sheet_to_json(workbook.Sheets['走班组'], { header: 1 });
+  assert.deepEqual(rows[0].slice(0, 6), ['名称（选填）', '学科*', '每周节数*', '参与班级（、分隔）', '固定时间（选填，；分隔）', '并行班（名称:教师:学科:教室类型，多组用；分隔）']);
+  // 第 2 行是灰色示例行，第 3 行是真实数据。
+  const dataRow = rows.find((row) => row[0] === '全校班会');
+  assert.ok(dataRow, '应导出真实走班组');
+  assert.equal(dataRow[1], '班会');
+  assert.equal(dataRow[2], 1);
+  assert.equal(dataRow[3], '七年级1班、七年级2班');
+  assert.equal(dataRow[4], '周四 第7节');
+  assert.match(String(dataRow[5]), /班会:王老师/);
+
+  const parsed = readWorkbookWithMeta(bytes);
+  assert.equal(parsed.rows.some((row) => row.sheet === '走班组' && row.values['名称'] === '全校班会'), true);
+});

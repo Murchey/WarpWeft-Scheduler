@@ -17,6 +17,11 @@ export interface WorkbookMeta {
   weekdays?: number[];
   /** Per-day period overrides from 单日节次设置; absent/empty means all periods. */
   dayPeriods?: Record<number, number[]>;
+  /**
+   * 表头为空但有内容的列。这些列导入时不会被读取，之前是静默丢弃——
+   * 用户把"全校班会固定在周四第7节"这类需求写在空白注释列里，导入后完全消失。
+   */
+  ignoredColumns?: { sheet: string; column: number; samples: string[] }[];
 }
 
 export interface ReadWorkbookResult {
@@ -172,6 +177,25 @@ export function readWorkbookWithMeta(buffer: ArrayBuffer): ReadWorkbookResult {
       ? aoa.findIndex((row, index) => index > headerRow && row.some((cell) => cellText(cell).startsWith('单日节次设置')))
       : -1;
     const dataEnd = sectionRow > headerRow ? sectionRow : aoa.length;
+    // 表头为空、但有内容的列：记下来提示用户，避免再次静默丢掉真实需求。
+    // 只检查数据表：「说明」和「_选项」不是数据，它们的排版本来就不按表头。
+    const isDataSheet = !/^_/.test(sheetName) && !/说明|help|instruction/i.test(sheetName);
+    for (let index = isDataSheet ? headerRow + 1 : dataEnd; index < dataEnd; index += 1) {
+      const cells = aoa[index] ?? [];
+      for (let column = 0; column < cells.length; column += 1) {
+        if (headers[column]) continue;
+        const value = cellText(cells[column]);
+        if (!value) continue;
+        const list = meta.ignoredColumns ?? [];
+        const existing = list.find((item) => item.sheet === sheetName && item.column === column);
+        if (existing) {
+          if (existing.samples.length < 3 && !existing.samples.includes(value)) existing.samples.push(value);
+        } else {
+          list.push({ sheet: sheetName, column, samples: [value] });
+        }
+        meta.ignoredColumns = list;
+      }
+    }
     for (let index = headerRow + 1; index < dataEnd; index += 1) {
       const cells = aoa[index] ?? [];
       const values: Record<string, unknown> = {};
@@ -281,6 +305,7 @@ function buildInstructions(simplified: boolean): (string | number)[][] {
     ['1', '先填班级', '一行一个班；名称建议用「七年级1班」这类全称，后面所有表都用同一个写法。', '七年级1班'],
     ['2', '再填学科', '一行一个学科；学科名称会作为教学计划的关联键。', '语文'],
     ['3', '最后填教学计划', '一行 = 一个班的一门课；同班多门课写多行，同学科多个班也每班一行。', '七年级1班 / 语文 / 王老师 / 5'],
+    ['3b', '要上走班组再填「走班组」表', '班会 / 合班 / 拆班都能一行写完；固定时间填了就钉在那一节。', '班会 / 班会 / 1 / 七年级1班、七年级2班 / 周四 第7节 / 班会:王老师'],
     ['4', '教师、教室可后补', '教师表留空的教学计划会显示「未指定」；之后可在 UI 单个或批量补教师。', ''],
     ['5', '批量填写', '先在 Excel 里准备好班级和学科名称，再复制教学计划行；只要名称一致，导入会按名称自动关联。', ''],
     ['', '', '', ''],
@@ -383,6 +408,8 @@ function buildInstructions(simplified: boolean): (string | number)[][] {
   rows.push(['时间段', '', '每天最多节数必须填；节次从 1 开始且不要重复；某天少排几节时用「单日节次设置」，例如周五填 1;2;3;4;5;6。', '']);
   rows.push(['教学计划重复', '', '同班 + 同学科 + 同教师 + 同周次 + 同配对组算重复；同班同学科不同教师可以分行。', '']);
   rows.push(['教师时间一行多天', '', '同一组节次要禁多天时写在一行即可（周一、周三），不必一天一行；不同天节次不同时用「周一:1-2；周三:5-6」。', '周一、周三 / 1-4']);
+  rows.push(['走班组固定时间', '', '「固定时间」填了就钉在该节（如全校班会周四第7节）；留空由排课自己挑时段。', '周四 第7节']);
+  rows.push(['走班组并行班', '', '格式 名称:教师:学科:教室类型，多组用「；」分隔。拆班两组可以写不同学科。', '政治:沈老师:政治选；地理:蓟老师:地理选']);
   rows.push(['固定时间顺序', '', '例：填「周一 第1节；周四 第6节」表示第 1 次课固定在周一第1节，第 2 次课固定在周四第6节。', '']);
   rows.push(['主科/副科时段', '', '主科在「学科」表选「上午」，副科选「下午」；再到「排课规则 → 课表偏好」把「学科时段偏好」权重设为 1–5。留空按名称推荐，填「不限」不限制；这是软偏好，固定时间/教师不可用仍可能覆盖。', '']);
   rows.push(['','','','']);
@@ -429,6 +456,15 @@ export interface TemplateSource {
   timeSlots?: { id: string; day: number; period: number; start?: string; duration?: number; label?: string }[];
   unavailableSlots?: { teacherId: string; slotId: string }[];
   rules?: RuleInstance[];
+  electiveGroups?: {
+    id: string;
+    name?: string;
+    subjectId: string;
+    weeklyPeriods: number;
+    classIds: string[];
+    fixedSlotIds?: string[];
+    blocks: { id: string; name?: string; teacherId: string; roomType?: string; subjectId?: string }[];
+  }[];
   coursePlans?: {
     classId: string;
     subjectId: string;
@@ -499,6 +535,11 @@ export interface ImportTemplateOptions {
   simplified?: boolean;
 }
 
+
+/** 0 基列号 → Excel 列名（0 → A，26 → AA）。提示「第几列没表头」用。 */
+export function columnLetterName(index: number): string {
+  return columnLetter(index + 1);
+}
 
 function columnLetter(index: number): string {
   let value = index;
@@ -809,6 +850,46 @@ export async function buildImportTemplate(
     required: ['教师', '星期', '节次'],
     hint: '填写教师不可用的时间。星期可写多个（周一、周三），节次可写区间（1-4）；不同天不同节次用「周一:1-2；周三:5-6」。有数据时整体替换「教师不可用时间」，空表保留现有设置。',
   });
+
+  // 走班组：班会/合班/拆班以前只能在界面里建，学校没法用一份 Excel 交付全部设置。
+  // 简化模式同样需要它（不需要教室表，但班会/合班照样要排）。
+  {
+    const electiveRows = (source?.electiveGroups ?? []).map((group) => {
+      const teacherName = (id: string) => teacherById.get(id)?.name ?? id;
+      const blockText = group.blocks
+        .map((block) => {
+          const subject = block.subjectId ? subjectById.get(block.subjectId)?.name ?? '' : '';
+          return [block.name || '并行班', teacherName(block.teacherId), subject, block.roomType ?? '']
+            .join(':')
+            .replace(/:+$/, '');
+        })
+        .join('；');
+      return [
+        group.name || '',
+        subjectById.get(group.subjectId)?.name ?? '',
+        group.weeklyPeriods,
+        group.classIds.map((id) => classById.get(id)?.name ?? id).join('、'),
+        (group.fixedSlotIds ?? []).map((id) => slotById.get(id)?.label ?? '').filter(Boolean).join('；'),
+        blockText,
+      ];
+    });
+    addDataSheet({
+      name: '走班组',
+      headers: [
+        '名称（选填）',
+        '学科',
+        '每周节数',
+        '参与班级（、分隔）',
+        '固定时间（选填，；分隔）',
+        '并行班（名称:教师:学科:教室类型，多组用；分隔）',
+      ],
+      rows: electiveRows,
+      widths: [18, 14, 12, 30, 24, 46],
+      required: ['学科', '每周节数', '参与班级', '并行班'],
+      hint: '一行 = 一个走班组：班会/合班是多个班 + 1 个并行班，拆班是 1 个班 + 多个并行班；并行班可以各自写不同学科。',
+    });
+  }
+
 
   addDataSheet({
     name: '排课规则',
