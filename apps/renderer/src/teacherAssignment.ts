@@ -30,16 +30,40 @@ export function splitClassNames(value: string | undefined): string[] {
     .filter(Boolean);
 }
 
-/** Class IDs a teacher is bound to. An empty list means "no restriction". */
-export function classIdsForTeacher(
-  teacher: Pick<Teacher, 'classes'>,
-  classes: { id: string; name: string }[],
+/**
+ * Classes where this teacher is the homeroom teacher. These are an *implicit*
+ * binding: a homeroom teacher obviously teaches their own class, so the binding
+ * must never depend on the 负责班级 text column being filled in.
+ */
+export function homeroomClassIds(
+  teacher: Pick<Teacher, 'id'>,
+  classes: { id: string; homeroomTeacherId?: string }[],
 ): string[] {
+  return classes.filter((klass) => klass.homeroomTeacherId === teacher.id).map((klass) => klass.id);
+}
+
+/**
+ * Class IDs a teacher is bound to. An empty list means "no restriction".
+ *
+ * 负责班级 explicitly lists the classes a teacher is responsible for; a
+ * homeroom teacher's own class is added implicitly. Before this union existed,
+ * importing a 班主任 additionally *wrote* the class into 负责班级, which turned
+ * "blank = all classes" into "only this class" and made every cross-class
+ * lesson of that teacher fail with「不负责班级」.
+ */
+export function classIdsForTeacher(
+  teacher: Pick<Teacher, 'classes'> & { id?: string },
+  classes: { id: string; name: string; homeroomTeacherId?: string }[],
+): string[] {
+  const homeroom = teacher.id ? homeroomClassIds({ id: teacher.id }, classes) : [];
   const names = splitClassNames(teacher.classes);
   if (names.length === 0) return [];
   const byName = new Map(classes.map((klass) => [klass.name.trim().toLowerCase(), klass.id]));
   return Array.from(
-    new Set(names.map((name) => byName.get(name.toLowerCase())).filter((id): id is string => Boolean(id))),
+    new Set([
+      ...names.map((name) => byName.get(name.toLowerCase())).filter((id): id is string => Boolean(id)),
+      ...homeroom,
+    ]),
   );
 }
 
@@ -54,8 +78,8 @@ export function subjectIdsForTeacher(
 }
 
 export function teacherCanTeachClass(
-  teacher: Pick<Teacher, 'classes'>,
-  classes: { id: string; name: string }[],
+  teacher: Pick<Teacher, 'classes'> & { id?: string },
+  classes: { id: string; name: string; homeroomTeacherId?: string }[],
   classId: string,
 ): boolean {
   if (splitClassNames(teacher.classes).length === 0) return true;

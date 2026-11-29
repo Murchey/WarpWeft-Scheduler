@@ -165,21 +165,8 @@ function ResourcesPage({
       row.id === id ? { ...row, [key]: value } : row,
     );
     let next = { ...data, [collection]: rows } as unknown as SchoolData;
-    if (collection === 'classes' && key === 'homeroomTeacherId' && value) {
-      const klass = data.classes.find((item) => item.id === id);
-      const teacher = data.teachers.find((item) => item.id === value);
-      if (klass && teacher) {
-        const names = splitClassNames(teacher.classes);
-        if (!names.some((name) => name.toLowerCase() === klass.name.toLowerCase())) {
-          next = {
-            ...next,
-            teachers: data.teachers.map((item) =>
-              item.id === teacher.id ? { ...item, classes: [...names, klass.name].join('、') } : item,
-            ),
-          };
-        }
-      }
-    }
+    // 设定班主任不再回写「负责班级」：该列留空=不限，回写会把它收窄成"只限本班"。
+    // 本班绑定由 homeroomClassIds 隐式提供，界面上用「（班主任）」标记展示。
     if (collection === 'classes' && key === 'name') {
       const previous = data.classes.find((klass) => klass.id === id)?.name;
       const nextName = String(value).trim();
@@ -596,10 +583,9 @@ function ResourcesPage({
         }
         if (!klass) continue;
         klass.homeroomTeacherId = teacher.id;
-        const bound = splitClassNames(teacher.classes);
-        if (!bound.some((name) => name.toLowerCase() === klass.name.toLowerCase())) {
-          teacher.classes = [...bound, klass.name].join('、');
-        }
+        // 不再把本班写进「负责班级」：该列留空表示"不限"，
+        // 回写会把"不限"改成"只限本班"，导致该教师所有跨班教学计划被判为不负责。
+        // 班主任的本班绑定由 im 绑定规则（homeroomClassIds）隐式提供。
         const list = homeroomByTeacher.get(teacher.id) ?? [];
         list.push(klass.name);
         homeroomByTeacher.set(teacher.id, list);
@@ -1369,6 +1355,11 @@ function ResourcesPage({
           type: 'classes',
           width: '34%',
           options: data.classes.map((klass) => ({ value: klass.name, label: klass.name })),
+          // 班主任的本班是隐含绑定，必须让用户看见，否则会以为需要手工再勾一次。
+          hint: (row) => {
+            const own = data.classes.filter((klass) => klass.homeroomTeacherId === row.id);
+            return own.length > 0 ? '班主任：' + own.map((klass) => klass.name).join('、') : '';
+          },
         },
       ];
     return (
@@ -1431,7 +1422,7 @@ function ResourcesPage({
               <div className="classes-dialog-head">
                 
                 <h3>{data.teachers.find((teacher) => teacher.id === classPicker.id)?.name ?? '教师'} · 负责班级</h3>
-                <p>不勾选表示不限制；可多选。排课和自动分配教师只使用这里选中的班级。</p>
+                <p>不勾选表示不限制；可多选。排课和自动分配教师只使用这里选中的班级；该教师担任班主任的班会自动包含，不需要再勾。</p>
               </div>
               <div className="classes-dialog-list">
                 {data.classes.length === 0 ? (
@@ -1455,7 +1446,10 @@ function ResourcesPage({
                             })
                           }
                         />
-                        <span>{klass.name}</span>
+                        <span>
+                          {klass.name}
+                          {klass.homeroomTeacherId === classPicker.id ? '（班主任）' : ''}
+                        </span>
                         {klass.grade ? <small>{klass.grade}</small> : null}
                       </label>
                     );

@@ -136,8 +136,10 @@ public final class SolverProtocol {
             if (plan.weeklyPeriods() <= 0) data.violations.add("教学计划 " + plan.id() + " 的周课时必须大于 0");
             if (!classIds.contains(plan.classId())) data.violations.add("教学计划 " + plan.id() + " 引用了不存在的班级");
             if (!teacherIds.contains(plan.teacherId())) data.violations.add("教学计划 " + plan.id() + " 引用了不存在的教师");
+            // 班主任的本班是隐含绑定：负责班级留空 = 不限，班主任自己的班永远算负责。
             Set<String> boundClasses = teacherClasses.get(plan.teacherId());
-            if (boundClasses != null && !boundClasses.isEmpty() && !boundClasses.contains(plan.classId())) {
+            boolean homeroomOfClass = plan.teacherId().equals(homeroomByClass.get(plan.classId()));
+            if (boundClasses != null && !boundClasses.isEmpty() && !boundClasses.contains(plan.classId()) && !homeroomOfClass) {
                 data.violations.add("教学计划 " + plan.id() + " 的教师 " + plan.teacherId() + " 不负责班级 " + plan.classId());
             }
             if (!subjectIds.contains(plan.subjectId())) data.violations.add("教学计划 " + plan.id() + " 引用了不存在的学科");
@@ -178,10 +180,7 @@ public final class SolverProtocol {
             }
             List<String> assigned = homeroomByTeacher.computeIfAbsent(teacherId, key -> new ArrayList<>());
             assigned.add(klass == null ? classId : klass.name());
-            Set<String> bound = teacherClasses.get(teacherId);
-            if (bound != null && !bound.isEmpty() && !bound.contains(classId)) {
-                data.violations.add("班主任 " + teacherId + " 不负责班级 " + classId);
-            }
+            // 该教师正是这个班的班主任，本班绑定隐含成立，不再要求「负责班级」里列出本班。
             List<Plan> classPlans = data.plans.stream().filter(plan -> plan.classId().equals(classId)).toList();
             Set<String> teacherSubjectIds = teacherSubjects.getOrDefault(teacherId, Set.of());
             boolean qualified = !classPlans.isEmpty() && (teacherSubjectIds.isEmpty()
@@ -207,6 +206,7 @@ public final class SolverProtocol {
                 }
                 groupClasses.add(classId);
             }
+            String groupSubjectId = text(node, "subjectId", "");
             List<ElectiveBlock> blocks = new ArrayList<>();
             for (JsonNode blockNode : node.path("blocks")) {
                 String teacherId = text(blockNode, "teacherId", "");
@@ -214,21 +214,40 @@ public final class SolverProtocol {
                     data.violations.add("走班组 " + groupId + " 的并行班引用了不存在的教师：" + teacherId);
                     continue;
                 }
+                String blockSubjectId = text(blockNode, "subjectId", "");
+                if (!blockSubjectId.isBlank() && !subjectIds.contains(blockSubjectId)) {
+                    data.violations.add("走班组 " + groupId + " 的并行班引用了不存在的学科：" + blockSubjectId);
+                    continue;
+                }
                 blocks.add(new ElectiveBlock(
                     text(blockNode, "id", groupId + "-block-" + (blocks.size() + 1)),
                     text(blockNode, "name", ""),
                     teacherId,
-                    text(blockNode, "roomType", "")
+                    text(blockNode, "roomType", ""),
+                    blockSubjectId
                 ));
             }
             int weekly = integer(node, "weeklyPeriods", 0);
             if (weekly <= 0) data.violations.add("走班组 " + groupId + " 的周课时必须大于 0");
             if (groupClasses.isEmpty()) data.violations.add("走班组 " + groupId + " 没有参与班级");
             if (blocks.isEmpty()) data.violations.add("走班组 " + groupId + " 没有并行班");
-            if (!subjectIds.contains(text(node, "subjectId", ""))) data.violations.add("走班组 " + groupId + " 引用了不存在的学科");
+            if (!subjectIds.contains(groupSubjectId)) data.violations.add("走班组 " + groupId + " 引用了不存在的学科");
+            List<String> groupFixedSlots = new ArrayList<>();
+            for (JsonNode slotNode : node.path("fixedSlotIds")) {
+                String slotId = slotNode.asText("");
+                if (slotId.isBlank()) continue;
+                if (!data.slots.containsKey(slotId)) {
+                    data.violations.add("走班组 " + groupId + " 引用了不存在的固定时间：" + slotId);
+                    continue;
+                }
+                if (!groupFixedSlots.contains(slotId)) groupFixedSlots.add(slotId);
+            }
+            if (groupFixedSlots.size() > weekly && weekly > 0) {
+                data.violations.add("走班组 " + groupId + " 的固定时间数量超过周课时");
+            }
             if (!data.violations.isEmpty()) continue;
             data.groups.add(new ElectiveGroup(
-                groupId, text(node, "name", groupId), text(node, "subjectId", ""), weekly, groupClasses, blocks
+                groupId, text(node, "name", groupId), groupSubjectId, weekly, groupClasses, blocks, groupFixedSlots
             ));
         }
         for (JsonNode node : root.path("rules")) {
@@ -315,6 +334,7 @@ public final class SolverProtocol {
             item.put("id", entry.id());
             item.put("coursePlanId", entry.coursePlanId());
             item.put("classId", entry.classId());
+            item.put("subjectId", entry.subjectId());
             item.put("teacherId", entry.teacherId());
             item.put("roomId", entry.roomId());
             item.put("slotId", entry.slotId());

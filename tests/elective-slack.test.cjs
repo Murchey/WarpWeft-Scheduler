@@ -99,23 +99,63 @@ test('多个走班组时需求累加', async () => {
   assert.equal(report.tight[0].need, 2, '该班参与两个各 1 节的走班组');
 });
 
-test('提示文案区分「必然排不进」与「可能排不满」', async () => {
+test('课时 + 走班组超过时间格时，提示直接说「超出几节」', async () => {
+  const { electiveSlack, electiveSlackMessages } = await load();
+  const data = workspace({
+    coursePlans: plansFor('c1', 15, 'all'),
+    electiveGroups: [group(['c1'])],
+  });
+  // 15 节常规课 + 1 节班会 = 16 > 15 格：算术上就排不下。
+  const report = electiveSlack(data);
+  assert.equal(report.overfull.length, 2, '单周与双周各一行');
+  assert.ok(report.overfull.every((row) => row.overflow === 1));
+  assert.equal(report.overfull[0].load, 15);
+  assert.equal(report.overfull[0].slotCount, 15);
+
+  // 课时正好占满时，文案落在「占满」分支（余量本身够，只是没有空格）。
+  const filled = electiveSlackMessages(data);
+  assert.equal(filled.length, 1);
+  assert.match(filled[0], /占满全部时间格/);
+
+  // 还有空格但总数已经超过格子数：落到「超出」分支并给出具体差额。
+  // 13 节常规课 + 3 节走班 = 16 > 15 格，超出 1 节。
+  const overflow = electiveSlackMessages(workspace({
+    coursePlans: plansFor('c1', 13, 'all'),
+    electiveGroups: [group(['c1'], 3)],
+  }));
+  assert.equal(overflow.length, 1);
+  assert.match(overflow[0], /超过时间格/);
+  assert.match(overflow[0], /排 13 节 \+ 走班 3 格 > 15 格/);
+  assert.match(overflow[0], /超出 1 节/);
+});
+
+test('正好排得下时不报任何问题', async () => {
   const { electiveSlackMessages } = await load();
-  const blocked = electiveSlackMessages(workspace({
+  // 14 节常规课 + 1 节班会 = 15 格，正好排满但不超出。
+  assert.deepEqual(
+    electiveSlackMessages(workspace({ coursePlans: plansFor('c1', 14, 'all'), electiveGroups: [group(['c1'])] })),
+    [],
+  );
+});
+
+test('提示文案区分「算术上排不下」与「课时占满但余量够」', async () => {
+  const { electiveSlackMessages } = await load();
+  const overflow = electiveSlackMessages(workspace({
+    coursePlans: plansFor('c1', 14, 'all'),
+    electiveGroups: [group(['c1'], 2)],
+  }));
+  assert.equal(overflow.length, 1);
+  assert.match(overflow[0], /超过时间格/);
+  assert.match(overflow[0], /超出 1 节/);
+
+  const filled = electiveSlackMessages(workspace({
     coursePlans: plansFor('c1', 15, 'all'),
     electiveGroups: [group(['c1'])],
   }));
-  assert.equal(blocked.length, 1);
-  assert.match(blocked[0], /占满全部时间格/);
-  assert.match(blocked[0], /固定时间/, '应给出可操作建议');
-
-  const tight = electiveSlackMessages(workspace({
-    coursePlans: plansFor('c1', 14, 'all'),
-    electiveGroups: [group(['c1'], 3)],
-  }));
-  assert.equal(tight.length, 1);
-  assert.match(tight[0], /余量偏紧/);
-  assert.doesNotMatch(tight[0], /占满全部时间格/);
+  assert.equal(filled.length, 1);
+  assert.match(filled[0], /占满全部时间格/);
+  assert.match(filled[0], /固定时间/, '应给出可操作建议');
+  assert.doesNotMatch(filled[0], /超过时间格/);
 });
 
 test('没有时间格时不做除法，返回空报告', async () => {

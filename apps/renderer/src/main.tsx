@@ -56,7 +56,7 @@ import type { EndpointMemory } from './runtimeEndpoint';
 import type { RunProgress, ShortRunRecord } from './runConfig';
 import { isWorkspaceArchive, workspaceArchiveFileName } from './workspaceProject';
 import { EmptyState, RunProgressView } from './runViews';
-import { findClass, findRoom, findSubject, findTeacher, missingPlans, planOf, planSubjectName } from './selectors';
+import { entrySubjectId, entrySubjectName, findClass, findRoom, findSubject, findTeacher, missingPlans, planOf, planSubjectName } from './selectors';
 import { RunsPage } from './RunsPage';
 import { InspectionPage } from './InspectionPage';
 import { KIND_LABELS, inspectTimetable, reportRows, slotKindAcceptsPlan, weekMask, weeksOverlap } from '../../../packages/inspection/src';
@@ -74,6 +74,7 @@ import type { LongJobDetail } from './api';
 import type {
   ClassRoom,
   CoursePlan,
+  ElectiveGroup,
   Room,
   RuleInstance,
   ScheduleEntry,
@@ -488,9 +489,15 @@ function preflight(inputData: SchoolData): string[] {
         issues.push('教师 ' + teacher.name + ' 的负责班级不存在：' + name);
       }
     }
+    // 班主任的本班是隐含绑定：负责班级留空=不限；显式列表外的班主任本班也算负责。
+    const homeroomNames = data.classes
+      .filter((klass) => klass.homeroomTeacherId === teacher.id)
+      .map((klass) => klass.name.trim().toLowerCase());
     for (const plan of data.coursePlans.filter((item) => item.teacherId === teacher.id)) {
       const klass = findClass(data, plan.classId);
-      if (klass && !names.some((name) => name.toLowerCase() === klass.name.trim().toLowerCase())) {
+      if (!klass) continue;
+      const name = klass.name.trim().toLowerCase();
+      if (!names.some((item) => item.toLowerCase() === name) && !homeroomNames.includes(name)) {
         issues.push('教师 ' + teacher.name + ' 不负责班级 ' + klass.name);
       }
     }
@@ -3829,8 +3836,13 @@ function TimetablePage({
   const groupOfEntry = (entry: ScheduleEntry) =>
     entry.groupId ? (data.electiveGroups ?? []).find((group) => group.id === entry.groupId) : undefined;
   const blockOfEntry = (entry: ScheduleEntry) => groupOfEntry(entry)?.blocks.find((block) => block.id === entry.blockId);
-  const subjectIdOfEntry = (entry: ScheduleEntry) => groupOfEntry(entry)?.subjectId ?? planOf(data, entry)?.subjectId;
-  const subjectNameOfEntry = (entry: ScheduleEntry) => findSubject(data, subjectIdOfEntry(entry) ?? '')?.name ?? '未命名课程';
+  // 拆班的两个并行班可以上不同学科：优先取并行班学科，缺省回落到走班组学科。
+  const subjectIdOfEntry = (entry: ScheduleEntry) => entrySubjectId(data, entry);
+  const subjectNameOfEntry = (entry: ScheduleEntry) => entrySubjectName(data, entry);
+  const blockSubjectOf = (group: ElectiveGroup, blockId?: string) => {
+    const block = blockId ? group.blocks.find((item) => item.id === blockId) : undefined;
+    return findSubject(data, block?.subjectId || group.subjectId)?.name ?? '走班';
+  };
   const belongsHere = (entry: ScheduleEntry) => {
     if (view === 'class') return entry.classId === entityId || Boolean(groupOfEntry(entry)?.classIds.includes(entityId));
     if (view === 'teacher') return entry.teacherId === entityId;
@@ -4402,7 +4414,9 @@ function TimetablePage({
                                     title="走班组统一安排：组内并行班同时上课，行政班在该时段让出"
                                   >
                                     <span className="tt-card-top">
-                                      <span className="tt-card-subject">{findSubject(data, group?.subjectId ?? '')?.name ?? '走班'}</span>
+                                      <span className="tt-card-subject">
+                                        {group ? Array.from(new Set(list.map((entry) => blockSubjectOf(group, entry.blockId)))).join(' / ') : '走班'}
+                                      </span>
                                       <span className="tt-card-lock">走班</span>
                                     </span>
                                     <span className="tt-card-meta">

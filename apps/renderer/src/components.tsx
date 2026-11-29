@@ -21,6 +21,8 @@ type Column<T> = {
   options?: { value: string; label: string }[];
   width?: string;
   defaultValue?: string | number;
+  /** Extra read-only note rendered under the cell value (e.g. implicit bindings). */
+  hint?: (row: T) => string;
 };
 
 /** "2 个固定时段" / "不固定" summary for the fixedSlots column type. */
@@ -127,6 +129,7 @@ function EditableTable<T extends { id: string }>({
                         >
                           <span>
                             {String(row[column.key] ?? column.defaultValue ?? '').trim() || '全部班级（不限）'}
+                            {column.hint?.(row) ? <small className="cell-hint">{column.hint(row)}</small> : null}
                           </span>
                           <em>编辑</em>
                         </button>

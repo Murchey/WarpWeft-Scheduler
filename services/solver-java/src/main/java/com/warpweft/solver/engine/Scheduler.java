@@ -158,10 +158,19 @@ public final class Scheduler {
             // Elective groups are rigid: every group lesson needs one slot where
             // all member classes are free and every block has a teacher + room.
             // Place them before individual lessons, which are easier to move.
+            // Pinned group lessons reserve their slot first, exactly like fixed
+            // course plans: a school-wide 班会 at 周四第7节 must not be stolen by
+            // an ordinary lesson that happens to be placed earlier.
+            for (ElectiveGroup group : data.groups) {
+                for (int lesson = 0; lesson < group.weeklyPeriods(); lesson++) {
+                    String pinned = group.fixedSlotAt(lesson);
+                    if (pinned != null) state.reserveGroupFixed(group.classIds(), groupTeacherIds(group), pinned);
+                }
+            }
             for (ElectiveGroup group : data.groups) {
                 for (int lesson = 0; lesson < group.weeklyPeriods(); lesson++) {
                     if (System.nanoTime() >= deadline) break;
-                    placeElectiveGroup(state, data, group, random);
+                    placeElectiveGroup(state, data, group, lesson, random);
                 }
             }
 
@@ -596,13 +605,30 @@ public final class Scheduler {
         return false;
     }
 
+    private static List<String> groupTeacherIds(ElectiveGroup group) {
+        List<String> teachers = new ArrayList<>();
+        for (ElectiveBlock block : group.blocks()) teachers.add(block.teacherId());
+        return teachers;
+    }
+
     /**
      * One elective lesson = every block in the same slot, with all member classes
      * released. Rooms are picked greedily and must be distinct inside the lesson.
+     *
+     * A lesson with a pinned slot only tries that slot; the reservation it holds
+     * is released first so the group lesson itself can take it.
      */
-    private static boolean placeElectiveGroup(State state, SolverData data, ElectiveGroup group, Random random) {
+    private static boolean placeElectiveGroup(State state, SolverData data, ElectiveGroup group, int lesson, Random random) {
+        String pinnedSlotId = group.fixedSlotAt(lesson);
         List<Slot> slots = new ArrayList<>(state.slots.values());
-        Collections.shuffle(slots, random);
+        if (pinnedSlotId != null) {
+            Slot pinned = state.slots.get(pinnedSlotId);
+            if (pinned == null) return false;
+            state.releaseGroupFixed(group.classIds(), groupTeacherIds(group), pinnedSlotId);
+            slots = List.of(pinned);
+        } else {
+            Collections.shuffle(slots, random);
+        }
         int maxClassSize = 0;
         for (String classId : group.classIds()) {
             ClassInfo info = state.classes.get(classId);
@@ -667,7 +693,7 @@ public final class Scheduler {
                 Room room = chosenRooms.get(index++);
                 state.add(new Entry(
                     "entry-" + group.id() + "-" + block.id() + "-" + slot.id() + "-" + entrySequence++,
-                    "elective:" + block.id(), group.id(), group.subjectId(),
+                    "elective:" + block.id(), group.id(), block.resolvedSubjectId(group.subjectId()),
                     block.teacherId(), room.id(), slot.id(), "all", group.id(), block.id(), "AUTO", false
                 ));
             }
@@ -992,6 +1018,7 @@ public final class Scheduler {
                 item.put("id", entry.id());
                 item.put("coursePlanId", entry.coursePlanId());
                 item.put("classId", entry.classId());
+                item.put("subjectId", entry.subjectId());
                 item.put("teacherId", entry.teacherId());
                 item.put("roomId", entry.roomId());
                 item.put("slotId", entry.slotId());

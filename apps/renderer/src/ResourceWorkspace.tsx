@@ -308,7 +308,10 @@ function ResourceWorkspace<T extends { id: string }>({
                             onClick={() => onEditClasses?.(row.id)}
                             title="点击选择负责班级"
                           >
-                            <span>{String(row[column.key] ?? column.defaultValue ?? '').trim() || '全部班级（不限）'}</span>
+                            <span>
+                              {String(row[column.key] ?? column.defaultValue ?? '').trim() || '全部班级（不限）'}
+                              {column.hint?.(row) ? <small className="cell-hint">{column.hint(row)}</small> : null}
+                            </span>
                             <em>编辑</em>
                           </button>
                         ) : column.type === 'select' ? (

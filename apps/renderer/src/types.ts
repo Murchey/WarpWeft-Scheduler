@@ -48,6 +48,8 @@ export interface ElectiveBlock {
   name: string;
   teacherId: string;
   roomType?: string;
+  /** 并行班自己的学科（拆班时两组可以上不同学科）；留空沿用走班组学科。 */
+  subjectId?: string;
 }
 
 export interface ElectiveGroup {
@@ -57,6 +59,8 @@ export interface ElectiveGroup {
   weeklyPeriods: number;
   classIds: string[];
   blocks: ElectiveBlock[];
+  /** 第 i 次课固定在 fixedSlotIds[i]；缺省表示由求解器挑选时段。 */
+  fixedSlotIds?: string[];
 }
 
 export interface TimeSlot {

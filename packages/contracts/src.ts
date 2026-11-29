@@ -13,8 +13,16 @@ export type SlotKind = 'morning' | 'regular' | 'study' | 'aftercare' | 'evening'
 export interface TimeSlot { id: string; day: number; period: number; label: string; kind?: SlotKind; start?: string; duration?: number; }
 export interface ClassRoom { id: string; name: string; capacity: number; type: string; }
 export type WeekType = 'all' | 'odd' | 'even';
-export interface ElectiveBlock { id: string; name?: string; teacherId: string; roomType?: string; }
-export interface ElectiveGroup { id: string; name?: string; subjectId: string; weeklyPeriods: number; classIds: string[]; blocks: ElectiveBlock[]; }
+export interface ElectiveBlock {
+  id: string; name?: string; teacherId: string; roomType?: string;
+  /** Per-block subject (拆班时两组可以上不同学科); falls back to the group subject. */
+  subjectId?: string;
+}
+export interface ElectiveGroup {
+  id: string; name?: string; subjectId: string; weeklyPeriods: number; classIds: string[]; blocks: ElectiveBlock[];
+  /** Per-occurrence fixed slots: group lesson i is pinned to fixedSlotIds[i] (same idea as CoursePlan). */
+  fixedSlotIds?: string[];
+}
 export interface CoursePlan {
   id: string; classId: string; subjectId: string; teacherId: string; weeklyPeriods: number;
   roomType?: string;

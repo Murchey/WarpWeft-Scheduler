@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import type { Commit, ElectiveBlock, ElectiveGroup, SchoolData } from './types';
 import { SectionHeading } from './components';
 import { uid } from './utils';
 import { confirmDialog } from './confirm';
 import { electiveSlack } from './electiveSlack';
+import { FixedSlotsDialog } from './FixedSlotsDialog';
 
 const ROOM_TYPES = ['普通教室', '实验室', '计算机房', '音乐教室', '美术教室', '体育馆'];
 
@@ -43,7 +45,9 @@ export function ElectivePage({
 }) {
   const groups = data.electiveGroups ?? [];
   const slack = electiveSlack(data);
+  const [fixedDialog, setFixedDialog] = useState<string>('');
   const write = (next: ElectiveGroup[]) => commit({ ...data, electiveGroups: next }, { invalidate: true });
+  const slotLabel = (slotId: string) => data.timeSlots.find((slot) => slot.id === slotId)?.label ?? slotId;
 
   const makeBlock = (teacherId: string, name = '并行班'): ElectiveBlock => ({
     id: uid('block'),
@@ -128,23 +132,18 @@ export function ElectivePage({
         ))}
       </div>
 
-      {slack.blocked.length > 0 ? (
-        <div className="tt-warning is-danger elective-slack-warning">
-          <b>这些班已经没有空位了</b>
+      {slack.overfull.length > 0 ? (
+        <div className={'tt-warning elective-slack-warning' + (slack.overfull.some((row) => row.slack === 0) ? ' is-danger' : '')}>
+          <b>课时和走班组加起来排不下</b>
           <span>
-            {Array.from(new Set(slack.blocked.map((row) => row.className))).slice(0, 8).join('、')}
-            {new Set(slack.blocked.map((row) => row.classId)).size > 8 ? ' 等' : ''}
-            {' '}的单/双周课时已占满全部时间格，走班组排不进去。请减少教学计划课时、增加时间段，
-            或给班会设置「固定时间」把它直接钉在某一格。
+            {Array.from(new Set(slack.overfull.map((row) => row.className))).slice(0, 8).join('、')}
+            {new Set(slack.overfull.map((row) => row.classId)).size > 8 ? ' 等' : ''}
+            {' '}的教学计划课时 + 走班组需求超过了时间格
+            {'（最大 ' + slack.overfull[0].slotCount + ' 格，超出 ' + Math.max(...slack.overfull.map((row) => row.overflow)) + ' 节）'}。
+            请先减少这些班的教学计划课时，或增加时间段。
           </span>
-        </div>
-      ) : null}
-      {slack.tight.length > 0 ? (
-        <div className="tt-warning elective-slack-warning">
-          <b>余量偏紧</b>
-          <span>
-            部分班级剩余时间格少于走班组所需格数，可能排不满：
-            {Array.from(new Set(slack.tight.map((row) => row.className + ' ' + row.parity))).slice(0, 6).join('、')}
+          <span className="elective-slack-detail">
+            {slack.overfull.slice(0, 4).map((row) => row.className + ' ' + row.parity + '：' + row.load + ' 节 + 走班 ' + row.need + ' 格 > ' + row.slotCount + ' 格').join('；')}
           </span>
         </div>
       ) : null}
@@ -178,10 +177,37 @@ export function ElectivePage({
                       type="number"
                       min={1}
                       value={group.weeklyPeriods}
-                      onChange={(event) => updateGroup(group.id, { weeklyPeriods: Math.max(1, Number(event.target.value) || 1) })}
+                      onChange={(event) => {
+                        const weeklyPeriods = Math.max(1, Number(event.target.value) || 1);
+                        // 固定时间不能多于每周节数，缩短时截断，避免留下非法数据。
+                        const fixedSlotIds = (group.fixedSlotIds ?? []).slice(0, weeklyPeriods);
+                        updateGroup(group.id, { weeklyPeriods, ...(fixedSlotIds.length !== (group.fixedSlotIds ?? []).length ? { fixedSlotIds } : {}) });
+                      }}
                     />
                   </label>
                   <button className="danger-link" onClick={() => removeGroup(group)}>删除走班组</button>
+                </div>
+
+                <div className="elective-fixed">
+                  <span className="elective-fixed-label">固定时间</span>
+                  <button
+                    type="button"
+                    className="classes-trigger elective-fixed-trigger"
+                    onClick={() => setFixedDialog(group.id)}
+                    title="给班会/社团指定固定节次；按勾选顺序固定第 1、2…次课"
+                  >
+                    <span>
+                      {(group.fixedSlotIds ?? []).length > 0
+                        ? (group.fixedSlotIds ?? []).map(slotLabel).join('；')
+                        : '不固定（由排课挑选时段）'}
+                    </span>
+                    <em>选择</em>
+                  </button>
+                  {(group.fixedSlotIds ?? []).length > 0 ? (
+                    <button type="button" className="danger-link" onClick={() => updateGroup(group.id, { fixedSlotIds: [] })}>
+                      清除
+                    </button>
+                  ) : null}
                 </div>
 
                 <p className="elective-shape">
@@ -243,6 +269,17 @@ export function ElectivePage({
                         ))}
                       </select>
                       <select
+                        value={block.subjectId ?? ''}
+                        onChange={(event) => updateBlock(group, block.id, { subjectId: event.target.value || undefined })}
+                        aria-label="并行班学科"
+                        title="拆班时两组可以上不同学科；留空沿用走班组学科"
+                      >
+                        <option value="">同学科（{data.subjects.find((subject) => subject.id === group.subjectId)?.name ?? '未选'}）</option>
+                        {data.subjects.map((subject) => (
+                          <option key={subject.id} value={subject.id}>{subject.name}</option>
+                        ))}
+                      </select>
+                      <select
                         value={block.roomType ?? ''}
                         onChange={(event) => updateBlock(group, block.id, { roomType: event.target.value })}
                         aria-label="并行班教室类型"
@@ -270,8 +307,23 @@ export function ElectivePage({
 
       <p className="panel-note">
         提示：并行班数量不能超过可用教室数；同一教师只能带一个并行班。
-        班会需要每班在该周至少空出 1 格，排在常规课时之外。
+        班会需要每班在该周至少空出 1 格，排在常规课时之外；给走班组设「固定时间」可以直接钉在某一节。
       </p>
+
+      {fixedDialog ? (() => {
+        const group = groups.find((item) => item.id === fixedDialog);
+        if (!group) return null;
+        return (
+          <FixedSlotsDialog
+            title={'走班组固定时间：' + group.name}
+            slots={data.timeSlots}
+            value={group.fixedSlotIds ?? []}
+            max={group.weeklyPeriods}
+            onChange={(slotIds) => updateGroup(group.id, { fixedSlotIds: slotIds })}
+            onClose={() => setFixedDialog('')}
+          />
+        );
+      })() : null}
     </section>
   );
 }

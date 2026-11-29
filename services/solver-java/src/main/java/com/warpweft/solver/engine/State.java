@@ -102,6 +102,21 @@ public final class State {
         addMask(reservedTeacherSlot, plan.teacherId() + "|" + slotId, added);
     }
 
+    /**
+     * Reserve a slot for a pinned elective lesson: every member class and every
+     * block teacher stay away from it until the group lesson itself takes it.
+     */
+    void reserveGroupFixed(List<String> classIds, List<String> teacherIds, String slotId) {
+        for (String classId : classIds) addMask(reservedClassSlot, classId + "|" + slotId, 3);
+        for (String teacherId : teacherIds) addMask(reservedTeacherSlot, teacherId + "|" + slotId, 3);
+    }
+
+    /** Drop a slot reservation made by {@link #reserveGroupFixed}. */
+    void releaseGroupFixed(List<String> classIds, List<String> teacherIds, String slotId) {
+        for (String classId : classIds) removeMask(reservedClassSlot, classId + "|" + slotId, 3);
+        for (String teacherId : teacherIds) removeMask(reservedTeacherSlot, teacherId + "|" + slotId, 3);
+    }
+
     /** Drop a reservation, e.g. before placing the fixed lesson itself. */
     void releaseReservation(Plan plan, String slotId) {
         String key = plan.id() + "|" + slotId;

@@ -242,6 +242,17 @@ function validateData(data) {
       .map((item) => item.trim())
       .filter(Boolean);
   };
+  // 班主任的本班是隐含绑定：负责班级留空=不限，班主任自己的班永远算负责。
+  // 少了这一条，导入/编辑里设定班主任后，该教师其他班的课会被误判为"不负责"。
+  const homeroomClassNamesOf = (teacherId) => data.classes
+    .filter((klass) => klass.homeroomTeacherId === teacherId)
+    .map((klass) => String(klass.name).trim());
+  /** 显式负责班级 ∪ 班主任本班；返回空数组表示"不限"。 */
+  const boundClassNamesOf = (teacher) => {
+    const explicit = classNamesOf(teacher);
+    if (explicit.length === 0) return [];
+    return [...explicit, ...homeroomClassNamesOf(teacher.id)];
+  };
   for (const teacher of data.teachers) {
     for (const name of classNamesOf(teacher)) {
       if (!classByName.has(name.toLowerCase())) return '教师「' + teacher.name + '」的负责班级「' + name + '」不存在；请先新增该班，或修改教师负责班级。';
@@ -273,7 +284,7 @@ function validateData(data) {
     if (plan.teacherId && !teacherIds.has(plan.teacherId)) return '教学计划「' + planLabel(plan) + '」引用了不存在的教师；请重新选择教师。';
     const teacher = plan.teacherId ? teacherById.get(plan.teacherId) : undefined;
     if (teacher) {
-      const names = classNamesOf(teacher).map((item) => item.toLowerCase());
+      const names = boundClassNamesOf(teacher).map((item) => item.toLowerCase());
       if (names.length && !names.includes(String(classNameById.get(plan.classId) ?? '').trim().toLowerCase())) {
         return '教师「' + teacher.name + '」不负责班级「' + classLabel(plan.classId) + '」（教学计划：' + subjectLabel(plan.subjectId) + '）；请到「教师 → 负责班级」勾选该班，或为这条计划换一位教师。';
       }
@@ -355,7 +366,7 @@ function validateData(data) {
     const assigned = homeroomByTeacher.get(teacher.id) || [];
     assigned.push(klass.name);
     homeroomByTeacher.set(teacher.id, assigned);
-    const bound = classNamesOf(teacher).map((item) => item.toLowerCase());
+    const bound = boundClassNamesOf(teacher).map((item) => item.toLowerCase());
     if (bound.length && !bound.includes(String(klass.name).trim().toLowerCase())) {
       return '班主任「' + teacher.name + '」不负责班级「' + klass.name + '」；请到「教师 → 负责班级」勾选该班，或更换班主任。';
     }
@@ -458,6 +469,24 @@ function validateData(data) {
         if (blockIds.has(block.id)) return '走班组「' + groupLabel(group) + '」的并行班重复';
         blockIds.add(block.id);
         if (!teacherIds.has(block.teacherId)) return '走班组「' + groupLabel(group) + '」的并行班引用了不存在的教师「' + teacherLabel(block.teacherId) + '」';
+        if (block.subjectId !== undefined && block.subjectId !== null && String(block.subjectId) !== ''
+          && !subjectIds.has(block.subjectId)) {
+          return '走班组「' + groupLabel(group) + '」的并行班引用了不存在的学科「' + subjectLabel(block.subjectId) + '」';
+        }
+      }
+      if (group.fixedSlotIds !== undefined && !Array.isArray(group.fixedSlotIds)) {
+        return '走班组「' + groupLabel(group) + '」的固定时间必须是数组';
+      }
+      if (Array.isArray(group.fixedSlotIds)) {
+        const seenGroupFixed = new Set();
+        for (const slotId of group.fixedSlotIds) {
+          if (!slotIds.has(slotId)) return '走班组「' + groupLabel(group) + '」引用了不存在的固定时间「' + slotLabel(slotId) + '」';
+          if (seenGroupFixed.has(slotId)) return '走班组「' + groupLabel(group) + '」的固定时间重复：' + slotLabel(slotId);
+          seenGroupFixed.add(slotId);
+        }
+        if (seenGroupFixed.size > Number(group.weeklyPeriods)) {
+          return '走班组「' + groupLabel(group) + '」的固定时间有 ' + seenGroupFixed.size + ' 节，超过每周节数 ' + group.weeklyPeriods + ' 节';
+        }
       }
     }
   }

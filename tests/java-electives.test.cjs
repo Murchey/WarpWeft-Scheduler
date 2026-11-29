@@ -121,6 +121,76 @@ test('a group larger than the room count cannot be fully scheduled', () => {
   assert.equal(output.entries.filter((entry) => entry.groupId === 'g1').length, 0);
 });
 
+test('a group lesson pinned to a slot lands exactly there', () => {
+  const data = baseData();
+  const pinnedSlot = 'thu-2';
+  assert.ok(data.timeSlots.some((slot) => slot.id === pinnedSlot), 'demo 数据应包含周四第2节');
+  const groups = [{
+    ...group('g1', ['class-1', 'class-2'], ['teacher-math', 'teacher-chinese'], 1),
+    fixedSlotIds: [pinnedSlot],
+  }];
+  const output = run({ ...data, coursePlans: regularPlans(), electiveGroups: groups });
+  assert.equal(output.hasFeasibleSolution, true, output.explanation);
+  const entries = output.entries.filter((entry) => entry.groupId === 'g1');
+  assert.equal(entries.length, 2);
+  assert.deepEqual(Array.from(new Set(entries.map((entry) => entry.slotId))), [pinnedSlot]);
+});
+
+test('pinned group slots are reserved so regular lessons cannot take them', () => {
+  const data = baseData();
+  const pinnedSlot = 'thu-2';
+  // 给每班排满到只剩一格，只有固定的那一格能放下走班组。
+  const plans = ['class-1', 'class-2'].flatMap((classId, index) => ({
+    id: 'plan-' + classId,
+    classId,
+    subjectId: 'subject-english',
+    teacherId: index === 0 ? 'teacher-english' : 'teacher-math',
+    weeklyPeriods: 1,
+  }));
+  const groups = [{
+    ...group('g1', ['class-1', 'class-2'], ['teacher-chinese', 'teacher-history'], 1),
+    fixedSlotIds: [pinnedSlot],
+  }];
+  const output = run({ ...data, coursePlans: plans, electiveGroups: groups });
+  const electiveSlots = new Set(output.entries.filter((entry) => entry.groupId === 'g1').map((entry) => entry.slotId));
+  assert.deepEqual(Array.from(electiveSlots), [pinnedSlot]);
+  const stolen = output.entries.filter((entry) => !entry.groupId && entry.slotId === pinnedSlot
+    && ['class-1', 'class-2'].includes(entry.classId));
+  assert.equal(stolen.length, 0, '固定给走班组的时段不能排常规课');
+});
+
+test('two parallel blocks may teach different subjects (拆班不同学科)', () => {
+  const data = baseData();
+  const groups = [{
+    id: 'g1',
+    name: '政治选/地理选',
+    subjectId: 'subject-math',
+    weeklyPeriods: 1,
+    classIds: ['class-1'],
+    blocks: [
+      { id: 'g1-b1', name: '政治', teacherId: 'teacher-math', roomType: '普通教室', subjectId: 'subject-english' },
+      { id: 'g1-b2', name: '地理', teacherId: 'teacher-chinese', roomType: '普通教室' },
+    ],
+  }];
+  const output = run({ ...data, coursePlans: regularPlans(), electiveGroups: groups });
+  assert.equal(output.hasFeasibleSolution, true, output.explanation);
+  const entries = output.entries.filter((entry) => entry.groupId === 'g1');
+  assert.equal(entries.length, 2);
+  const byBlock = new Map(entries.map((entry) => [entry.blockId, entry]));
+  // 显式学科按并行班写入输出；留空的沿用走班组学科。
+  assert.equal(byBlock.get('g1-b1').subjectId, 'subject-english');
+  assert.equal(byBlock.get('g1-b2').subjectId, 'subject-math');
+  assert.equal(byBlock.get('g1-b1').slotId, byBlock.get('g1-b2').slotId);
+});
+
+test('a fixed group slot that does not exist is rejected', () => {
+  const data = baseData();
+  const groups = [{ ...group('g1', ['class-1'], ['teacher-math'], 1), fixedSlotIds: ['nope'] }];
+  const output = run({ ...data, coursePlans: regularPlans(), electiveGroups: groups }, { timeLimitSeconds: 2 });
+  assert.equal(output.hasFeasibleSolution, false);
+  assert.ok(output.hardConstraintViolations.some((item) => item.includes('不存在的固定时间')));
+});
+
 test('invalid elective group input is rejected with a clear violation', () => {
   const data = baseData();
   const groups = [{ id: 'g1', subjectId: 'subject-math', weeklyPeriods: 1, classIds: ['missing-class'], blocks: [] }];

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Plan-vs-placed statistics.
  *
  * Two numbers are shown side by side on purpose: the *plan* (what the teaching
@@ -22,8 +22,15 @@ export interface StatsInput {
     weeks?: string;
     kind?: string;
   }[];
-  entries: { id: string; coursePlanId: string; classId: string; teacherId: string; roomId: string; slotId: string; groupId?: string; blockId?: string }[];
-  electiveGroups?: { id: string; name?: string; subjectId: string; weeklyPeriods: number; classIds: string[]; blocks: { id: string; teacherId: string }[] }[];
+  entries: { id: string; coursePlanId: string; classId: string; teacherId: string; roomId: string; slotId: string; groupId?: string; blockId?: string; subjectId?: string }[];
+  electiveGroups?: {
+    id: string;
+    name?: string;
+    subjectId: string;
+    weeklyPeriods: number;
+    classIds: string[];
+    blocks: { id: string; teacherId: string; subjectId?: string }[];
+  }[];
   unavailableSlots?: { teacherId: string; slotId: string }[];
 }
 
@@ -52,6 +59,8 @@ export interface SubjectRow {
   name: string;
   planned: number;
   placed: number;
+  /** Elective-group lessons attributed to this subject (block subject wins). */
+  elective: number;
   missing: number;
   classCount: number;
   teacherCount: number;
@@ -159,6 +168,7 @@ export function buildStats(input: StatsInput): StatsReport {
       name: subjects.get(subjectId)?.name ?? subjectId,
       planned: 0,
       placed: 0,
+      elective: 0,
       missing: 0,
       classCount: 0,
       teacherCount: 0,
@@ -289,8 +299,18 @@ export function buildStats(input: StatsInput): StatsReport {
     teacherSubjectSplits.set(pair.teacherId, splits);
   }
 
+  // 走班课时按「并行班学科」计入学科，拆班两组不同学科时才数得准。
+  const electiveSubjectOf = (entry: { groupId?: string; blockId?: string; subjectId?: string }): string => {
+    if (entry.subjectId) return entry.subjectId;
+    const group = entry.groupId ? electiveById.get(entry.groupId) : undefined;
+    if (!group) return '';
+    const block = group.blocks.find((item) => item.id === entry.blockId);
+    return block?.subjectId || group.subjectId;
+  };
   for (const entry of electiveEntries) {
     ensureTeacher(entry.teacherId).elective += 1;
+    const subjectId = electiveSubjectOf(entry);
+    if (subjectId) ensureSubject(subjectId).elective += 1;
   }
   for (const row of teacherRows.values()) {
     row.subjects = (teacherSubjectSplits.get(row.id) ?? []).sort((a, b) => b.planned - a.planned);
@@ -393,6 +413,7 @@ export function subjectRowsForExport(report: StatsReport): Record<string, string
     教师数: row.teacherCount,
     计划周课时: row.planned,
     已排课时: row.placed,
+    走班课时: row.elective,
     未排课时: row.missing,
   }));
 }

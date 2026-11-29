@@ -1,5 +1,5 @@
 import type { ScheduleEntry, SchoolData, SolverOutput } from './types';
-import { findClass, findRoom, findSubject, findTeacher, planOf } from './selectors.ts';
+import { entrySubjectName, findClass, findRoom, findSubject, findTeacher, planOf } from './selectors.ts';
 
 export type TemplateLayout = 'vertical' | 'horizontal';
 export type ExportView = 'class' | 'teacher' | 'room';
@@ -162,7 +162,8 @@ export function entryCellText(
 ): string {
   const plan = planOf(data, entry);
   const group = entry.groupId ? (data.electiveGroups ?? []).find((item) => item.id === entry.groupId) : undefined;
-  const subject = findSubject(data, group?.subjectId ?? plan?.subjectId ?? '')?.name ?? '课程';
+  // 拆班的两个并行班可以上不同学科，学科从并行班取，缺省回落到走班组学科。
+  const subject = entry.groupId ? entrySubjectName(data, entry) : findSubject(data, plan?.subjectId ?? '')?.name ?? '课程';
   if (group) return subject + '·走班';
   const klass = findClass(data, entry.classId)?.name ?? entry.classId;
   const teacher = findTeacher(data, entry.teacherId)?.name ?? entry.teacherId;
