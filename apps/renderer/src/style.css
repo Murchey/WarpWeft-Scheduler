@@ -2101,8 +2101,11 @@ html[lang='en-US'] .status-tag,html[lang='en-US'] .mini-tag{letter-spacing:.04em
 .launcher-row-actions{display:flex;gap:6px;flex:0 0 auto}
 .launcher-rename-input{flex:1;border:1px solid var(--ink);background:var(--paper);color:var(--ink);padding:7px 9px;font:13px var(--font-text);min-width:0}
 .launcher-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-top:1px solid var(--rule);padding-top:14px}
-.launcher-create{display:flex;gap:8px;flex:1;min-width:260px}
-.launcher-create .settings-input{flex:1;min-width:0}
+.launcher-new{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--rule);border-left:4px solid var(--ink);background:var(--paper)}
+.launcher-new-copy{display:grid;gap:3px;min-width:0}
+.launcher-new-copy b{font-size:14px;letter-spacing:-.01em}
+.launcher-new-copy small{font-size:11px;color:var(--muted);line-height:1.5}
+.launcher-new .action-button{flex:0 0 auto}
 .launcher-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px}
 .launcher-startup{display:flex;align-items:center;gap:8px;color:var(--muted)}
 .launcher-startup input{margin:0}

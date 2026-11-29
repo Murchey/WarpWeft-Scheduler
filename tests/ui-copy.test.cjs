@@ -49,3 +49,29 @@ test('术语表记录了禁止说法', () => {
   assert.ok(glossary.includes('无解'), '术语表应说明「无解」是禁止措辞');
   assert.ok(glossary.includes('课表检测'), '术语表应说明页面命名为「课表检测」');
 });
+
+test('启动页必须有常驻的「新建工程」入口', () => {
+  const launcher = readSource('ProjectLauncher.tsx');
+  // 回归：新建入口曾只藏在底部「输入框 → 新建空白工程」，输入为空时按钮禁用，
+  // 用户看不出这一页能新建工程。现在必须有独立的常驻区块与回调。
+  assert.ok(launcher.includes('launcher-new'), '启动页缺少常驻的新建工程区块');
+  assert.ok(launcher.includes('launcher.newProject'), '启动页缺少新建工程文案词条');
+  assert.ok(/onNewProject/.test(launcher), '启动页缺少 onNewProject 回调');
+});
+
+test('启动页的新建入口不再依赖输入框是否有内容', () => {
+  const launcher = readSource('ProjectLauncher.tsx');
+  // 旧实现：<button disabled={props.busy || !draftName.trim()}>，空输入即禁用。
+  assert.ok(!/disabled=\{[^}]*draftName/.test(launcher), '新建按钮不应再因输入框为空而禁用');
+  const newSection = launcher.match(/launcher-new[\s\S]{0,400}/);
+  assert.ok(newSection, '未找到新建工程区块');
+  assert.match(newSection[0], /onClick=\{props\.onNewProject\}/, '新建工程按钮应直接调用 onNewProject');
+});
+
+test('新建工程走同一个命名对话框，不再另造一个弹窗', () => {
+  const main = readSource('main.tsx');
+  assert.ok(main.includes("mode: 'create'"), '命名对话框缺少 create 模式');
+  assert.ok(main.includes('launcher.newProjectDialog.title'), '缺少新建工程的对话框标题词条');
+  // 对话框标题/按钮必须随模式切换，否则从启动页新建时会显示"保存为工程"。
+  assert.ok(main.includes("creatingProject ? 'launcher.newProjectDialog.title'"), '对话框标题没有按模式切换');
+});

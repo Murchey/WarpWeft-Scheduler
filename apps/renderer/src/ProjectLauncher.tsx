@@ -22,7 +22,8 @@ export interface ProjectLauncherProps {
   workspace: WorkspaceSummary;
   onSaveCurrentAs: () => void;
   onOpen: (id: string) => void;
-  onCreate: (name: string) => void;
+  /** 主入口「新建工程」：弹出命名对话框，确认后新建空白工程并打开。 */
+  onNewProject: () => void;
   onImport: (file: File) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
@@ -39,7 +40,6 @@ export interface ProjectLauncherProps {
 export function ProjectLauncher(props: ProjectLauncherProps) {
   const { t, lang, toggleLang } = useI18n();
   const { dateTime } = useFormatters();
-  const [draftName, setDraftName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
@@ -51,13 +51,6 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
     : null;
   const featured = lastProject || activeProject || props.projects[0] || null;
   const others = props.projects.filter((item) => item.id !== (featured && featured.id));
-
-  const submitCreate = () => {
-    const name = draftName.trim();
-    if (!name) return;
-    props.onCreate(name);
-    setDraftName('');
-  };
 
   const submitRename = (id: string) => {
     const name = renameDraft.trim();
@@ -95,6 +88,19 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
         </header>
 
         {props.error ? <p className="server-save-error">{props.error}</p> : null}
+
+        {/* 新建工程是这一页的主操作之一，必须常驻可见。
+            之前只藏在底部「输入框 → 新建空白工程」，输入框为空时按钮禁用，
+            看起来像根本没有新建入口。 */}
+        <section className="launcher-new">
+          <div className="launcher-new-copy">
+            <b>{t('launcher.newProject')}</b>
+            <small>{t('launcher.newProjectHint')}</small>
+          </div>
+          <button className="action-button" disabled={props.busy} onClick={props.onNewProject}>
+            {props.busy ? t('launcher.creating') : t('launcher.createEmpty')} <span>+</span>
+          </button>
+        </section>
 
         {props.busy && props.projects.length === 0 ? (
           <p className="panel-note">{t('launcher.loading')}</p>
@@ -212,20 +218,6 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
         ) : null}
 
         <footer className="launcher-actions">
-          <div className="launcher-create">
-            <input
-              className="settings-input"
-              value={draftName}
-              placeholder={t('project.untitled')}
-              onChange={(event) => setDraftName(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') submitCreate();
-              }}
-            />
-            <button className="action-button" disabled={props.busy || !draftName.trim()} onClick={submitCreate}>
-              {props.busy ? t('launcher.creating') : t('launcher.createEmpty')} <span>+</span>
-            </button>
-          </div>
           <label className="file-button">
             <span>{t('launcher.importFile')}</span>
             <input

@@ -876,7 +876,7 @@ function App() {
   const [launcherBusy, setLauncherBusy] = useState(false);
   const [launcherError, setLauncherError] = useState('');
   const [launcherAlways, setLauncherAlways] = useState<boolean>(readLauncherAlways);
-  const [nameDialog, setNameDialog] = useState<null | { defaultName: string }>(null);
+  const [nameDialog, setNameDialog] = useState<null | { defaultName: string; mode: 'save' | 'create' }>(null);
   const [nameDialogBusy, setNameDialogBusy] = useState(false);
   const [nameDialogError, setNameDialogError] = useState('');
   const projectsLoaded = useRef(false);
@@ -1400,6 +1400,16 @@ function App() {
     // 默认名在打开时快照，避免输入过程中后台保存回写 updatedAt 触发输入重置
     setNameDialog({
       defaultName: (data?.school?.name ?? '').trim() || activeProject?.name || t('project.untitled'),
+      mode: 'save',
+    });
+  };
+
+  /** 启动页「新建工程」：同一个命名对话框，确认后按空白工程创建并打开。 */
+  const openNewProjectDialog = () => {
+    setNameDialogError('');
+    setNameDialog({
+      defaultName: t('project.untitled') + ' ' + (projects.length + 1),
+      mode: 'create',
     });
   };
 
@@ -2517,15 +2527,18 @@ function App() {
   ) : null;
 
   // 命名对话框要在「启动页」与「工作区」两个分支都渲染，否则从启动页触发时不可见
+  // 命名对话框两种模式共用：保存当前工作区为工程 / 新建空白工程。
+  // 文案、默认名与提交动作都随之切换，避免再维护第二个几乎一样的对话框。
+  const creatingProject = nameDialog?.mode === 'create';
   const nameDialogNode = nameDialog ? (
     <PromptDialog
-      title={t('project.nameDialog.title')}
-      lead={t('project.nameDialog.lead')}
-      label={t('project.nameDialog.label')}
+      title={t(creatingProject ? 'launcher.newProjectDialog.title' : 'project.nameDialog.title')}
+      lead={t(creatingProject ? 'launcher.newProjectDialog.lead' : 'project.nameDialog.lead')}
+      label={t(creatingProject ? 'launcher.newProjectDialog.label' : 'project.nameDialog.label')}
       defaultValue={nameDialog.defaultName}
-      placeholder={t('project.nameDialog.placeholder')}
-      confirmLabel={t('project.nameDialog.confirm')}
-      busyLabel={t('project.nameDialog.busy')}
+      placeholder={t(creatingProject ? 'launcher.newProjectDialog.placeholder' : 'project.nameDialog.placeholder')}
+      confirmLabel={t(creatingProject ? 'launcher.newProjectDialog.confirm' : 'project.nameDialog.confirm')}
+      busyLabel={t(creatingProject ? 'launcher.newProjectDialog.busy' : 'project.nameDialog.busy')}
       busy={nameDialogBusy}
       maxLength={60}
       hint={
@@ -2534,7 +2547,14 @@ function App() {
           : undefined
       }
       error={nameDialogError}
-      onConfirm={(value) => void saveProjectAs(value)}
+      onConfirm={(value) => {
+        if (creatingProject) {
+          setNameDialog(null);
+          void createProjectWithName(value);
+          return;
+        }
+        void saveProjectAs(value);
+      }}
       onClose={closeNameDialog}
     />
   ) : null;
@@ -2559,7 +2579,7 @@ function App() {
           }}
           onSaveCurrentAs={openNameDialog}
           onOpen={(id) => void openProjectById(id)}
-          onCreate={(name) => void createProjectWithName(name)}
+          onNewProject={openNewProjectDialog}
           onImport={(file) => void importProjectFile(file)}
           onRename={(id, name) => void renameProjectById(id, name)}
           onDelete={(id) => void deleteProjectById(id)}
