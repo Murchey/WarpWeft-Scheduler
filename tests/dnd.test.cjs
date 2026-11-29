@@ -130,3 +130,63 @@ test('swap requires same class and two feasible directions', async () => {
 });
 
 
+
+test('待排区放回：空时段判定沿用同一套冲突口径', async () => {
+  const { checkPlacePlan } = await loadDnd();
+  const { data, entries, timeSlots, coursePlans } = base();
+  // p5 还没排：一班物理、王老师。
+  const plan = { id: 'p5', classId: 'c1', subjectId: 'sub1', teacherId: 't5', weeklyPeriods: 1 };
+  const ctxFor = (overrides = {}) => ctx({ ...data, coursePlans: [...coursePlans, plan] }, entries, overrides);
+
+  // 空时段可放。
+  assert.equal(checkPlacePlan(plan, timeSlots[3], ctxFor()).ok, true);
+
+  // 班级已有课（c1 在 s1 有 e1）。
+  assert.match(checkPlacePlan(plan, timeSlots[0], ctxFor()).reason, /班级在此时段已有课/);
+
+  // 教师不可用。
+  const unavailable = ctxFor({ data: { ...data, coursePlans: [...coursePlans, plan], unavailableSlots: [{ teacherId: 't5', slotId: 's4' }] } });
+  assert.match(checkPlacePlan(plan, timeSlots[3], unavailable).reason, /教师在此时段不可用/);
+
+  // 时段类型不匹配（早读格放常规课）。
+  assert.match(checkPlacePlan(plan, timeSlots[4], ctxFor()).reason, /时段类型与课程不匹配/);
+
+  // 固定时间计划只能落在固定时段。
+  const fixedPlan = { ...plan, id: 'p6', fixedSlotId: 's2' };
+  assert.match(checkPlacePlan(fixedPlan, timeSlots[3], ctxFor()).reason, /固定/);
+
+  // 配对计划不能在待排区单独放。
+  const paired = { ...plan, id: 'p7', pairId: 'pair1' };
+  assert.match(checkPlacePlan(paired, timeSlots[3], ctxFor()).reason, /配对/);
+
+  // 只读视图（日期叠加）不能放。
+  assert.match(checkPlacePlan(plan, timeSlots[3], ctxFor({ overlay: true })).reason, /只读/);
+});
+
+test('待排区放回：自动挑一间类型容量合适且未被占用的教室', async () => {
+  const { roomForPlacement } = await loadDnd();
+  const { data, entries } = base();
+  const rooms = [
+    { id: 'r1', name: '一班教室', capacity: 40, type: '普通教室' },
+    { id: 'r2', name: '二班教室', capacity: 40, type: '普通教室' },
+    { id: 'r3', name: '小教室', capacity: 10, type: '普通教室' },
+    { id: 'lab', name: '实验室', capacity: 50, type: '实验室' },
+  ];
+  const withRooms = { ...data, rooms, classes: [{ id: 'c1', name: '一班', size: 38 }, { id: 'c2', name: '二班', size: 38 }] };
+
+  // s4 是空的：优先用「<班级名>教室」这间固定教室。
+  assert.equal(roomForPlacement(withRooms, { classId: 'c1', teacherId: 't1' }, 's4', entries), 'r1');
+
+  // s1 已被 r1 占用：退到另一间够大的教室。
+  assert.equal(roomForPlacement(withRooms, { classId: 'c1', teacherId: 't1' }, 's1', entries), 'r2');
+
+  // 指定实验室类型时只挑实验室。
+  assert.equal(roomForPlacement(withRooms, { classId: 'c1', teacherId: 't1', roomType: '实验室' }, 's4', entries), 'lab');
+
+  // 没有匹配类型/容量的教室时返回 undefined，由调用方报错。
+  assert.equal(roomForPlacement(withRooms, { classId: 'c1', teacherId: 't1', roomType: '体育馆' }, 's4', entries), undefined);
+
+  // 只有小教室且班级坐不下时也返回 undefined。
+  const tinyOnly = { ...withRooms, rooms: [rooms[2]] };
+  assert.equal(roomForPlacement(tinyOnly, { classId: 'c1', teacherId: 't1' }, 's4', entries), undefined);
+});

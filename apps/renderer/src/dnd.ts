@@ -1,4 +1,4 @@
-import type { ScheduleEntry, SchoolData, TimeSlot } from './types';
+import type { CoursePlan, ScheduleEntry, SchoolData, TimeSlot } from './types';
 import { slotKindAcceptsPlan } from '../../../packages/inspection/src.ts';
 import { fixedSlotIdsOf } from '../../../packages/contracts/src.ts';
 
@@ -91,6 +91,69 @@ export function checkMove(entry: ScheduleEntry, slot: TimeSlot, ctx: DropContext
   if (occupiesClass(ctx.data, clash, entry.classId)) return { ok: false, reason: '班级在此时段已有课' };
   if (clash.teacherId === entry.teacherId) return { ok: false, reason: '教师在此时段已有课' };
   return { ok: false, reason: '教室在此时段已被占用' };
+}
+
+/**
+ * 选一间能放下这条计划的教室：类型匹配、容量够、该时段没有被占用。
+ * 简化模式下优先「<班级名>教室」这间固定教室，和求解结果的房间口径一致。
+ */
+export function roomForPlacement(
+  data: SchoolData,
+  entry: { classId: string; teacherId: string; roomType?: string },
+  slotId: string,
+  entries: ScheduleEntry[],
+): string | undefined {
+  const klass = data.classes.find((item) => item.id === entry.classId);
+  const size = Number(klass?.size ?? 0);
+  const busy = new Set(entries.filter((item) => item.slotId === slotId).map((item) => item.roomId));
+  const candidates = data.rooms.filter(
+    (room) =>
+      (!entry.roomType || room.type === entry.roomType)
+      && Number(room.capacity ?? 0) >= size
+      && !busy.has(room.id),
+  );
+  if (candidates.length === 0) return undefined;
+  const home = klass ? candidates.find((room) => room.name.replace(/\s+/g, '') === (klass.name + '教室').replace(/\s+/g, '')) : undefined;
+  return (home ?? candidates[0]).id;
+}
+
+/**
+ * 待排区放回课表：能不能把这条计划排进这个空时段？
+ *
+ * 与 checkMove 同一套口径（固定时间、配对、时段类型、教师不可用、班级/教师/教室冲突），
+ * 区别只是入口是一条「还没有位置的计划」，所以固定时间与配对在这里仍然生效。
+ */
+export function checkPlacePlan(
+  plan: CoursePlan,
+  slot: TimeSlot,
+  ctx: DropContext,
+): DropDecision {
+  if (ctx.overlay) return { ok: false, reason: '日期调整视图为只读' };
+  if (ctx.view !== 'class') return { ok: false, reason: '只在班级视图待排区放回' };
+  const fixedSlots = fixedSlotIdsOf(plan);
+  if (fixedSlots.length > 0 && !fixedSlots.includes(slot.id)) {
+    return { ok: false, reason: '这条计划固定在 ' + fixedSlots.length + ' 个指定时段' };
+  }
+  if (plan.pairId) return { ok: false, reason: '配对课程由单双周同格约束控制' };
+  if (!slotKindAcceptsPlan(slot.kind ?? 'regular', plan.kind)) {
+    return { ok: false, reason: '时段类型与课程不匹配' };
+  }
+  if (teacherUnavailable(ctx.data, plan.teacherId, slot.id)) {
+    return { ok: false, reason: '教师在此时段不可用' };
+  }
+  const planWeeks = plan.weeks ?? 'all';
+  const clash = ctx.entries.find(
+    (other) =>
+      other.slotId === slot.id
+      && weeksOverlap(weeksOf(ctx.data, other), planWeeks)
+      && (occupiesClass(ctx.data, other, plan.classId)
+        || (plan.teacherId !== '' && other.teacherId === plan.teacherId)),
+  );
+  if (clash) {
+    if (occupiesClass(ctx.data, clash, plan.classId)) return { ok: false, reason: '班级在此时段已有课' };
+    return { ok: false, reason: '教师在此时段已有课' };
+  }
+  return { ok: true, reason: '' };
 }
 
 /** Can two lessons in the same class swap their slots? */

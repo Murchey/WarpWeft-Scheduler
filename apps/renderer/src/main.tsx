@@ -28,7 +28,7 @@ import { loadTimetableTemplate } from './timetableTemplateLoader';
 import { fillBatchTimetableFiles, fillBatchTimetableTemplate, fillSemesterTemplate, fillTimetableTemplate } from './timetableTemplate';
 import type { BatchTimetableItem } from './timetableTemplate';
 import type { BatchTimetableSelection, TimetableExportSettings } from './timetableExport';
-import { checkMove, checkSwap } from './dnd';
+import { checkMove, checkPlacePlan, checkSwap, roomForPlacement } from './dnd';
 import { semesterWeeks, weekOfDate } from '../../../packages/semester/src';
 import { adjustedWeekEntries, semesterPatterns } from './semesterTimetable';
 import brandIcon from '../../../assets/icon.svg?url';
@@ -2077,6 +2077,75 @@ function App() {
     }
   };
 
+  /**
+   * 待排区：把一条「还没有位置」的教学计划放进指定的空格。
+   * 与拖动已有课程不同，这里是一条计划从零开始找位置，所以要先判固定时间/配对/时段类型。
+   */
+  const placeFromPool = (planId: string, slotId: string) => {
+    if (!result || !data || view !== 'class') return;
+    const plan = data.coursePlans.find((item) => item.id === planId);
+    const slot = data.timeSlots.find((item) => item.id === slotId);
+    if (!plan || !slot) return;
+    const decision = checkPlacePlan(plan, slot, {
+      data,
+      entries: result.entries,
+      view,
+      overlay: Boolean(overlayDate),
+    });
+    if (!decision.ok) {
+      setError('这一节放不进去：' + decision.reason);
+      return;
+    }
+    const roomId = roomForPlacement(data, plan, slotId, result.entries);
+    if (!roomId) {
+      setError('没有类型和容量都合适的空教室，无法放回这一节');
+      return;
+    }
+    const entry: ScheduleEntry = {
+      id: uid('entry'),
+      coursePlanId: plan.id,
+      classId: plan.classId,
+      teacherId: plan.teacherId,
+      roomId,
+      slotId,
+      weeks: plan.weeks ?? 'all',
+      source: 'MANUAL',
+      locked: false,
+    };
+    const entries = [...result.entries, entry];
+    const afterReport = inspectTimetable({ ...data, entries });
+    setHistory((current) => [...current.slice(-19), result]);
+    applyResult(
+      { ...result, entries },
+      { action: 'TIMETABLE_PLACE', detail: '从待排区放入 · ' + planSubjectName(data, plan) + ' · ' + slot.label },
+    );
+    setNotice('已从待排区放入：' + planSubjectName(data, plan) + ' · ' + slot.label);
+    if (afterReport.summary.hard > 0) {
+      setWarning('放入后仍有 ' + afterReport.summary.hard + ' 项硬冲突：\n' + hardConflictText(afterReport));
+    }
+  };
+
+  /** 待排区反向：把已排的一节退回待排区（该计划未排课时自动 +1）。 */
+  const returnToPool = (entryId: string) => {
+    if (!result || !data) return;
+    const target = result.entries.find((entry) => entry.id === entryId);
+    if (!target) return;
+    if (target.groupId) {
+      setError('走班课程由走班组统一安排，不能在待排区单独退回');
+      return;
+    }
+    const entries = result.entries.filter((entry) => entry.id !== entryId);
+    setHistory((current) => [...current.slice(-19), result]);
+    applyResult(
+      { ...result, entries },
+      {
+        action: 'TIMETABLE_RETURN',
+        detail: '退回待排区 · ' + planSubjectName(data, planOf(data, target)) + ' · ' + (data.timeSlots.find((slot) => slot.id === target.slotId)?.label ?? ''),
+      },
+    );
+    setNotice('已退回待排区：' + planSubjectName(data, planOf(data, target)));
+  };
+
   const toggleLock = (entryId: string) => {
     if (!result || !data) return;
     setHistory((current) => [...current.slice(-19), result]);
@@ -2711,6 +2780,8 @@ function App() {
             overlayDate={overlayDate}
             setOverlayDate={setOverlayDate}
             onSwap={swapEntry}
+            onPlacePlan={placeFromPool}
+            onReturnToPool={returnToPool}
             onToggleLock={toggleLock}
             onUndo={undo}
             canUndo={history.length > 0}
@@ -3733,6 +3804,8 @@ function TimetablePage({
   overlayDate,
   setOverlayDate,
   onSwap,
+  onPlacePlan,
+  onReturnToPool,
   onToggleLock,
   onUndo,
   canUndo,
@@ -3761,6 +3834,8 @@ function TimetablePage({
   overlayDate: string;
   setOverlayDate: (value: string) => void;
   onSwap: (entryId: string, slotId: string) => void;
+  onPlacePlan: (planId: string, slotId: string) => void;
+  onReturnToPool: (entryId: string) => void;
   onToggleLock: (entryId: string) => void;
   onUndo: () => void;
   canUndo: boolean;
@@ -3774,6 +3849,9 @@ function TimetablePage({
   onPrint: () => void;
 }) {
   const [dragId, setDragId] = useState('');
+  const [poolDragId, setPoolDragId] = useState('');
+  const [poolArmed, setPoolArmed] = useState('');
+  const [linkOpen, setLinkOpen] = useState(true);
   const [dragOver, setDragOver] = useState('');
   const [dropTooltip, setDropTooltip] = useState<{ slotId: string; reason: string } | null>(null);
   const [focus, setFocus] = useState(false);
@@ -3828,11 +3906,26 @@ function TimetablePage({
   const selectedRoom = selected ? findRoom(data, selected.roomId) : undefined;
   const missing = result ? missingPlans(data, result) : [];
   const totalMissing = missing.reduce((sum, item) => sum + item.missing, 0);
+  // 待排区：当前班级（或教师视图下的这位教师）还没排上的课时，逐节展开成卡片。
+  const poolPlans = view === 'class'
+    ? missing.filter((item) => item.plan.classId === entityId)
+    : view === 'teacher'
+      ? missing.filter((item) => item.plan.teacherId === entityId)
+      : [];
+  const poolCards = poolPlans.flatMap((item) =>
+    Array.from({ length: item.missing }, (_, index) => ({ plan: item.plan, index })),
+  );
+  const poolPlanOf = (planId: string) => data.coursePlans.find((plan) => plan.id === planId);
   const viewLabel = view === 'class' ? '班级' : view === 'teacher' ? '教师' : '教室';
   const entityName = entities.find((item) => item.id === entityId)?.name ?? '';
   // Week parity: "odd"/"even" views hide lessons that do not run that week.
   const weeksOf = (entry: ScheduleEntry): string => entry.weeks ?? planOf(data, entry)?.weeks ?? 'all';
   const inWeek = (entry: ScheduleEntry) => weekFilter === 'all' || weeksOverlap(weeksOf(entry), weekFilter);
+  // 联动课表：选中一节课时，右侧同时显示这位老师整周的课（参考正达「班级/教师/场地一体」的操作台）。
+  const linkTeacherId = selected ? selected.teacherId : view === 'teacher' ? entityId : '';
+  const linkEntries = result && linkTeacherId && view !== 'room'
+    ? baseEntries.filter((entry) => entry.teacherId === linkTeacherId).filter(inWeek)
+    : [];
   const groupOfEntry = (entry: ScheduleEntry) =>
     entry.groupId ? (data.electiveGroups ?? []).find((group) => group.id === entry.groupId) : undefined;
   const blockOfEntry = (entry: ScheduleEntry) => groupOfEntry(entry)?.blocks.find((block) => block.id === entry.blockId);
@@ -3908,6 +4001,13 @@ function TimetablePage({
     view,
     overlay: Boolean(overlayDate),
   };
+  /** 待排区拖拽或选中一条计划时，这个空格能不能放？ */
+  const poolDecisionFor = (slot: TimeSlot | undefined, cellEntries: ScheduleEntry[]): { ok: boolean; reason: string } | null => {
+    const plan = poolDragId ? poolPlanOf(poolDragId) : armedPlan;
+    if (!plan || !slot || view !== 'class' || overlayDate) return null;
+    if (cellEntries.length > 0) return { ok: false, reason: '这里已有课程；请先把它退回待排区或换到别处' };
+    return checkPlacePlan(plan, slot, dropContext);
+  };
   const canPlaceSelected = (slot: TimeSlot): boolean =>
     Boolean(selected) && Boolean(result) && canMove && checkMove(selected as ScheduleEntry, slot, dropContext).ok;
   const moveTargets = canMove ? data.timeSlots.filter((slot) => slot.id !== selected?.slotId && canPlaceSelected(slot)) : [];
@@ -3917,6 +4017,7 @@ function TimetablePage({
   const swapTargetIds = new Set(swapTargets.map((entry) => entry.id));
   const moveLabel = selected ? planSubjectName(data, selectedPlan) : '';
   const draggedEntry = dragId ? baseEntries.find((entry) => entry.id === dragId) : undefined;
+  const armedPlan = poolArmed ? poolPlanOf(poolArmed) : undefined;
   const dragDecisionFor = (slot: TimeSlot | undefined, cellEntries: ScheduleEntry[]): { ok: boolean; reason: string } | null => {
     if (!draggedEntry || !slot || view !== 'class' || overlayDate) return null;
     if (cellEntries.length === 0) return checkMove(draggedEntry, slot, dropContext);
@@ -4078,6 +4179,10 @@ function TimetablePage({
             ))}
           </select>
         </label>
+        <label className="tt-week-overlay" title="选中课程时，右侧同步显示这位老师的整周课表">
+          <input type="checkbox" checked={linkOpen} onChange={(event) => setLinkOpen(event.target.checked)} />
+          联动教师课表
+        </label>
         <div className="tt-command-spacer" />
         <div className="tt-stats" aria-label="课表统计">
           <span><b>{viewLessonCount}</b><em>已排</em></span>
@@ -4195,6 +4300,7 @@ function TimetablePage({
         </div>
       ) : null}
 
+      <div className={'tt-body' + (linkOpen && selectedTeacher ? ' has-link' : '')}>
       <div className="tt-board">
         <div className="tt-board-scroll" style={{ ['--tt-rows' as string]: Math.max(periods.length, 1) } as React.CSSProperties}>
           <table className="tt-table">
@@ -4248,8 +4354,10 @@ function TimetablePage({
                           ? checkSwap(selected, cellEntries[0], dropContext)
                           : { ok: false, reason: '时间格内有多门课程，无法放置' })
                       : null;
-                    const hoverDecision = dragDecision ?? selectedDecision;
+                    const poolDecision = poolDecisionFor(slot, cellEntries);
+                    const hoverDecision = dragDecision ?? poolDecision ?? selectedDecision;
                     const moveHere = Boolean(slot) && canMove && cellEntries.length === 0 && (slot ? canPlaceSelected(slot) : false);
+                    const poolHere = Boolean(slot) && poolDecision?.ok === true;
                     return (
                       <td
                         key={day + '-' + period}
@@ -4259,9 +4367,10 @@ function TimetablePage({
                           (cellEntries.length ? ' is-filled' : ' is-empty') +
                           (isDragOver ? ' is-drop' : '') +
                           (moveHere ? ' can-move' : '') +
+                          (poolHere ? ' can-pool' : '') +
                           (dragDecision && dragId ? (dragDecision.ok ? ' is-drag-ok' : ' is-drag-bad') : '')
                         }
-                        title={hoverDecision ? (hoverDecision.ok ? '可用：放置到这里' : '不可用：' + hoverDecision.reason) : moveHere && selected ? '把「' + moveLabel + '」移动到这里' : undefined}
+                        title={hoverDecision ? (hoverDecision.ok ? '可用：放置到这里' : '不可用：' + hoverDecision.reason) : moveHere && selected ? '把「' + moveLabel + '」移动到这里' : poolHere && armedPlan ? '把「' + planSubjectName(data, armedPlan) + '」放到这里' : undefined}
                         onMouseEnter={() => {
                           if (slot && hoverDecision && !hoverDecision.ok) setDropTooltip({ slotId: slot.id, reason: hoverDecision.reason });
                         }}
@@ -4269,28 +4378,37 @@ function TimetablePage({
                         onDragOver={(event) => {
                           if (view !== 'class' || !slot) return;
                           event.preventDefault();
-                          if (dragDecision) event.dataTransfer.dropEffect = dragDecision.ok ? 'move' : 'none';
+                          const decision = dragDecision ?? poolDecision;
+                          if (decision) event.dataTransfer.dropEffect = decision.ok ? 'move' : 'none';
                           setDragOver(slot.id);
-                          if (dragDecision && !dragDecision.ok) setDropTooltip({ slotId: slot.id, reason: dragDecision.reason });
+                          if (decision && !decision.ok) setDropTooltip({ slotId: slot.id, reason: decision.reason });
                         }}
                         onDragLeave={() => setDragOver('')}
                         onDrop={(event) => {
                           if (view !== 'class' || !slot) return;
                           event.preventDefault();
-                          if (dragDecision && !dragDecision.ok) {
-                            setDragOver('');
-                            setDragId('');
-                            setDropTooltip(null);
+                          const decision = dragDecision ?? poolDecision;
+                          const planId = poolDragId || event.dataTransfer.getData('application/x-warpweft-plan');
+                          setDragOver('');
+                          setDragId('');
+                          setPoolDragId('');
+                          setDropTooltip(null);
+                          if (decision && !decision.ok) return;
+                          if (planId) {
+                            onPlacePlan(planId, slot.id);
+                            setPoolArmed('');
                             return;
                           }
                           const entryId = event.dataTransfer.getData('text/plain') || dragId;
-                          setDragOver('');
-                          setDragId('');
-                          setDropTooltip(null);
                           if (entryId) onSwap(entryId, slot.id);
                         }}
                         onClick={() => {
                           if (cellEntries.length > 0) return;
+                          if (poolHere && armedPlan && slot) {
+                            onPlacePlan(armedPlan.id, slot.id);
+                            setPoolArmed('');
+                            return;
+                          }
                           if (moveHere && selected && slot) onSwap(selected.id, slot.id);
                           else if (!canMove) setSelectedEntryId('');
                         }}
@@ -4454,6 +4572,119 @@ function TimetablePage({
           </table>
         </div>
       </div>
+
+      {linkOpen && selectedTeacher ? (
+        <aside className="tt-link" aria-label={'任课教师课表：' + selectedTeacher.name}>
+          <div className="tt-link-head">
+            <b>{selectedTeacher.name}</b>
+            <span>同周课表 · {linkEntries.length} 节</span>
+            <button type="button" className="tt-btn tt-btn-quiet" onClick={() => setLinkOpen(false)} title="收起联动课表">收起</button>
+          </div>
+          <p className="tt-link-hint">点右边任意一格可以选中那节课，左侧班级课表会同步高亮。</p>
+          <table className="tt-link-table">
+            <thead>
+              <tr>
+                <th />
+                {days.map((day) => <th key={day}>{DAYS[day] ?? '第' + day + '天'}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {periods.map((period) => (
+                <tr key={period}>
+                  <th>第{period}节</th>
+                  {days.map((day) => {
+                    const slot = slotAt(day, period);
+                    const cellEntries = slot
+                      ? linkEntries.filter((entry) => entry.slotId === slot.id)
+                      : [];
+                    return (
+                      <td key={day} className={cellEntries.length ? 'is-filled' : ''}>
+                        {cellEntries.map((entry) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            className={'tt-link-cell' + (entry.id === selectedEntryId ? ' is-selected' : '')}
+                            title={subjectNameOfEntry(entry) + ' · ' + (findClass(data, entry.classId)?.name ?? '')}
+                            onClick={() => setSelectedEntryId(entry.id)}
+                          >
+                            <b>{subjectNameOfEntry(entry)}</b>
+                            <small>{findClass(data, entry.classId)?.name ?? (groupOfEntry(entry)?.name ?? '')}</small>
+                          </button>
+                        ))}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </aside>
+      ) : null}
+      </div>
+
+      {view !== 'room' ? (
+        <section className={'tt-pool' + (poolCards.length === 0 ? ' is-empty' : '')} aria-label="待排区">
+          <div className="tt-pool-head">
+            <b>待排区</b>
+            <span>
+              {poolCards.length === 0
+                ? (view === 'class' ? '当前班级没有未排课时' : '当前教师没有未排课时')
+                : '还有 ' + poolCards.length + ' 节没排上：点一条再点空格，或直接拖进课表'}
+            </span>
+            {armedPlan ? (
+              <button type="button" className="tt-btn tt-btn-quiet" onClick={() => setPoolArmed('')}>取消放置</button>
+            ) : null}
+            {view === 'class' && !overlayDate ? (
+              <button
+                type="button"
+                className="tt-btn tt-btn-quiet"
+                title="选中一节课程后，把这一节退回待排区"
+                disabled={!selected || Boolean(selected?.groupId) || Boolean(selected?.locked)}
+                onClick={() => { if (selected) onReturnToPool(selected.id); }}
+              >
+                把选中课程退回待排区
+              </button>
+            ) : null}
+          </div>
+          {poolCards.length === 0 ? null : (
+            <div className="tt-pool-list">
+              {poolCards.map((card, index) => {
+                const plan = card.plan;
+                const armed = poolArmed === plan.id;
+                const teacher = findTeacher(data, plan.teacherId)?.name ?? '未指定教师';
+                return (
+                  <button
+                    key={plan.id + '-' + index}
+                    type="button"
+                    draggable={view === 'class' && !overlayDate}
+                    className={'tt-pool-card' + (armed ? ' is-armed' : '')}
+                    onClick={() => setPoolArmed(armed ? '' : plan.id)}
+                    onDragStart={(event) => {
+                      if (view !== 'class' || overlayDate) {
+                        event.preventDefault();
+                        return;
+                      }
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', plan.id);
+                      event.dataTransfer.setData('application/x-warpweft-plan', plan.id);
+                      setPoolDragId(plan.id);
+                      setPoolArmed(plan.id);
+                    }}
+                    onDragEnd={() => { setPoolDragId(''); setDragOver(''); setDropTooltip(null); }}
+                    title={armed ? '已选中：点击课表里的空格放下' : '点击选中，然后点课表空格；也可以直接拖过去'}
+                  >
+                    <span className="tt-pool-subject">{planSubjectName(data, plan)}</span>
+                    <span className="tt-pool-meta">
+                      {findClass(data, plan.classId)?.name ?? ''} · {teacher}
+                      {card.index > 0 ? ' · 第 ' + (card.index + 1) + ' 节' : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : null}
 
       <div className="tt-footer">
         <div className="tt-legend">
