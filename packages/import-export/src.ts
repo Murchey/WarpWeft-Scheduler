@@ -127,7 +127,8 @@ function dayNumber(value: unknown): number | null {
   return null;
 }
 
-function parsePeriodList(value: unknown): number[] {
+/** 时间段表「单日节次设置」单元格：只认纯数字列表，区间不是这里的需求。 */
+function parseSlotPeriodList(value: unknown): number[] {
   return Array.from(
     new Set(
       cellText(value)
@@ -193,7 +194,7 @@ export function readWorkbookWithMeta(buffer: ArrayBuffer): ReadWorkbookResult {
         dayHeader.forEach((cell, column) => {
           const day = dayNumber(cell);
           if (!day) return;
-          const periods = parsePeriodList(dayValues[column]);
+          const periods = parseSlotPeriodList(dayValues[column]);
           if (periods.length) {
             if (!meta.dayPeriods) meta.dayPeriods = {};
             meta.dayPeriods[day] = periods;
@@ -342,8 +343,8 @@ function buildInstructions(simplified: boolean): (string | number)[][] {
   ]);
   section('教师时间', [
     ['教师', '是', '教师姓名，须与「教师」表一致。', '王老师'],
-    ['星期', '是', '周一至周日。', '周一'],
-    ['节次', '是', '可写多个节次，用分号分隔，如 1;2;3。', '1;2'],
+    ['星期', '是', '周一至周日；多个用「、」分隔，也支持「周一至周三」。', '周一、周三'],
+    ['节次', '是', '可写多个节次（1;2;3），也可写区间（1-4、1-2;5-6）。', '1-4'],
     ['说明', '—', '这里填「不可用时间」而不是可用时间；填写后会整体替换教师不可用时间，空表表示没有不可用时间。', ''],
   ]);
   section('排课规则', [
@@ -381,6 +382,7 @@ function buildInstructions(simplified: boolean): (string | number)[][] {
   rows.push(['教室表', '', simplified ? '简化模式下不生成教室表，系统按每班一间普通教室自动生成。' : '整张教室表可以留空，系统会按每班一间普通教室生成；填写类型后，教学计划的教室类型必须能在教室表中找到。', '']);
   rows.push(['时间段', '', '每天最多节数必须填；节次从 1 开始且不要重复；某天少排几节时用「单日节次设置」，例如周五填 1;2;3;4;5;6。', '']);
   rows.push(['教学计划重复', '', '同班 + 同学科 + 同教师 + 同周次 + 同配对组算重复；同班同学科不同教师可以分行。', '']);
+  rows.push(['教师时间一行多天', '', '同一组节次要禁多天时写在一行即可（周一、周三），不必一天一行；不同天节次不同时用「周一:1-2；周三:5-6」。', '周一、周三 / 1-4']);
   rows.push(['固定时间顺序', '', '例：填「周一 第1节；周四 第6节」表示第 1 次课固定在周一第1节，第 2 次课固定在周四第6节。', '']);
   rows.push(['主科/副科时段', '', '主科在「学科」表选「上午」，副科选「下午」；再到「排课规则 → 课表偏好」把「学科时段偏好」权重设为 1–5。留空按名称推荐，填「不限」不限制；这是软偏好，固定时间/教师不可用仍可能覆盖。', '']);
   rows.push(['','','','']);
@@ -796,30 +798,16 @@ export async function buildImportTemplate(
   });
   planSheet.getCell('A1').note = '一行 = 一门课一个学期；有数据时整表替换，空表保留现有计划；固定时间可填多个（用；分隔）；连堂填 2–4；单双周配对填同一个配对组。';
 
-  const teacherTimeGroups = new Map<string, { teacherId: string; day: number; periods: number[] }>();
-  for (const item of source?.unavailableSlots ?? []) {
-    const slot = slotById.get(item.slotId);
-    const teacher = teacherById.get(item.teacherId);
-    if (!slot || !teacher) continue;
-    const key = item.teacherId + '|' + slot.day;
-    const group = teacherTimeGroups.get(key) ?? { teacherId: item.teacherId, day: slot.day, periods: [] };
-    group.periods.push(slot.period);
-    teacherTimeGroups.set(key, group);
-  }
-  const teacherTimeRows = [...teacherTimeGroups.values()]
-    .sort((a, b) => (teacherById.get(a.teacherId)?.name ?? '').localeCompare(teacherById.get(b.teacherId)?.name ?? '') || a.day - b.day)
-    .map((group) => [
-      teacherById.get(group.teacherId)?.name ?? '',
-      DAY_NAMES[group.day] ?? '',
-      Array.from(new Set(group.periods)).sort((a, b) => a - b).join(';'),
-    ]);
+  // 同一天同一节次列表的星期合并成一行：一位教师原来要写 5 行（每天一行），现在 1–2 行。
+  const teacherTimeRows = teacherTimeRowsOf(source?.unavailableSlots ?? [], slotById, teacherById)
+    .map((row) => [row.name, formatDayList(row.days), formatPeriodList(row.periods)]);
   addDataSheet({
     name: '教师时间',
     headers: ['教师', '星期', '节次'],
     rows: teacherTimeRows,
-    widths: [16, 12, 26],
+    widths: [16, 18, 26],
     required: ['教师', '星期', '节次'],
-    hint: '填写教师不可用的时间；节次可写多个（用；分隔）。有数据时整体替换「教师不可用时间」，空表保留现有设置。',
+    hint: '填写教师不可用的时间。星期可写多个（周一、周三），节次可写区间（1-4）；不同天不同节次用「周一:1-2；周三:5-6」。有数据时整体替换「教师不可用时间」，空表保留现有设置。',
   });
 
   addDataSheet({
@@ -874,3 +862,193 @@ export async function buildImportTemplate(
 }
 
 
+
+/**
+ * 「教师时间」表的解析与导出：一周多天、节次区间、以及「不同天不同节次」的写法。
+ *
+ * 之前的实现只认单个星期，并且把 `1-4` 去掉非数字后得到 `14`：
+ * - `周一、周三` → 解析失败，整行报错；
+ * - `1-4` → 报「找不到第 14 节」；
+ * - `1 - 4`（带空格）→ 被空格切分成 `1`、`-`、`4`，**静默只禁了第 1 和第 4 节**。
+ *
+ * 现在的规则（全部向后兼容原来的单天写法）：
+ * - 星期：`周一` / `星期一` / `1`，多个用 、 , ; 分隔；也支持 `周一至周三`。
+ * - 节次：`1;2;5`、`1-4`、`1-2;5-6`、`第1-4节`。
+ * - 不同天不同节次：`周一:1-2；周三:5-6`（前半是星期，后半是节次）。
+ *   未写冒号的节次列表会套用到该行所有星期。
+ */
+
+const DAY_CHARS: Record<string, number> = {
+  一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7,
+};
+
+/** 单个星期文本 → 1–7；无法识别返回 0。 */
+export function parseDay(value: string): number {
+  const text = String(value ?? '').trim();
+  if (!text) return 0;
+  if (/^[1-7]$/.test(text)) return Number(text);
+  const match = text.match(/^(?:周|星期)([一二三四五六日天])$/);
+  return match ? DAY_CHARS[match[1]] : 0;
+}
+
+/** 一段星期文本 → 去重升序的星期列表；识别到区间时展开。 */
+export function parseDayList(value: string): number[] {
+  const text = String(value ?? '').replace(/\s+/g, '');
+  if (!text) return [];
+  const range = text.match(/(?:周|星期)?([一二三四五六日天1-7])(?:至|到|-|~)(?:周|星期)?([一二三四五六日天1-7])/);
+  if (range) {
+    const start = parseDay(range[1]) || parseDay('周' + range[1]);
+    const end = parseDay(range[2]) || parseDay('周' + range[2]);
+    if (start && end && end >= start) {
+      return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+    }
+  }
+  const days = Array.from(text.matchAll(/(?:周|星期)?([一二三四五六日天1-7])/g))
+    .map((match) => parseDay(match[1]) || parseDay('周' + match[1]))
+    .filter((day) => day >= 1 && day <= 7);
+  return Array.from(new Set(days)).sort((a, b) => a - b);
+}
+
+/**
+ * 一段节次文本 → 去重升序的节次列表。
+ * 支持 `1;2`、`1-4`、`1-2;5-6`、`第1-4节`；无法识别的片段被忽略。
+ */
+export function parsePeriodList(value: string): number[] {
+  const text = String(value ?? '')
+    .replace(/第/g, ' ')
+    .replace(/节/g, ' ')
+    // 先把「1 - 4」中间的空格收掉：否则会被空格切分成 1、-、4，
+    // 静默只禁了第 1 和第 4 节（旧实现就是这么错的）。
+    .replace(/\s*([-~至到])\s*/g, '$1')
+    .trim();
+  if (!text) return [];
+  const periods: number[] = [];
+  const push = (period: number) => {
+    if (Number.isInteger(period) && period > 0 && !periods.includes(period)) periods.push(period);
+  };
+  for (const chunk of text.split(/[;；,，、\s]+/).filter(Boolean)) {
+    const range = chunk.match(/^(\d+)(?:-|~|至|到)(\d+)$/);
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      if (end >= start) for (let period = start; period <= end; period += 1) push(period);
+      else {
+        push(start);
+        push(end);
+      }
+      continue;
+    }
+    if (/^\d+$/.test(chunk)) push(Number(chunk));
+  }
+  return periods.sort((a, b) => a - b);
+}
+
+export interface TeacherTimeEntry {
+  day: number;
+  periods: number[];
+}
+
+/**
+ * 解析一行的「星期」「节次」单元格，得到 day → periods 的映射。
+ *
+ * 支持三种写法：
+ * 1. `周一` + `5;6;7;8`（原格式）；
+ * 2. `周一、周三` + `1-4`（一周多天同一节次）；
+ * 3. `周一:1-2；周三:5-6`（不同天不同节次，节次列留空也可以）。
+ *
+ * 无法识别的片段不会静默丢弃，而是记在 `problems` 里由调用方报错。
+ */
+export function parseTeacherTimeRow(
+  dayCell: string,
+  periodCell: string,
+): { entries: TeacherTimeEntry[]; problems: string[] } {
+  const problems: string[] = [];
+  const dayText = String(dayCell ?? '').trim();
+  const periodText = String(periodCell ?? '').trim();
+  const byDay = new Map<number, number[]>();
+  const add = (day: number, periods: number[]) => {
+    const current = byDay.get(day) ?? [];
+    byDay.set(day, Array.from(new Set([...current, ...periods])).sort((a, b) => a - b));
+  };
+
+  if (/[:：]/.test(dayText)) {
+    for (const segment of dayText.split(/[;；]+/).map((item) => item.trim()).filter(Boolean)) {
+      const [left, right] = segment.split(/[:：]/);
+      const days = parseDayList(left ?? '');
+      const periods = parsePeriodList(right ?? periodText);
+      if (days.length === 0) problems.push('无法识别的星期：' + (left ?? segment));
+      if (periods.length === 0) problems.push('无法识别的节次：' + (right ?? ''));
+      if (days.length > 0 && periods.length > 0) for (const day of days) add(day, periods);
+    }
+  } else {
+    const days = parseDayList(dayText);
+    const periods = parsePeriodList(periodText);
+    if (days.length === 0) problems.push('无法识别的星期：' + dayText);
+    if (periods.length === 0) problems.push('无法识别的节次：' + periodText);
+    if (days.length > 0 && periods.length > 0) for (const day of days) add(day, periods);
+  }
+
+  const entries: TeacherTimeEntry[] = [...byDay.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([day, periods]) => ({ day, periods }));
+  return { entries, problems };
+}
+
+/** 把节次列表压成 `5-8` / `1;2;5` 这样的紧凑文本（模板导出用）。 */
+export function formatPeriodList(periods: number[]): string {
+  const sorted = Array.from(new Set(periods)).sort((a, b) => a - b);
+  const runs: string[] = [];
+  let index = 0;
+  while (index < sorted.length) {
+    let end = index;
+    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end] + 1) end += 1;
+    runs.push(end > index ? sorted[index] + '-' + sorted[end] : String(sorted[index]));
+    index = end + 1;
+  }
+  return runs.join(';');
+}
+
+/** 把星期列表压成 `周一、周三`（模板导出用）。 */
+export function formatDayList(days: number[]): string {
+  return Array.from(new Set(days))
+    .sort((a, b) => a - b)
+    .map((day) => '周' + ['', '一', '二', '三', '四', '五', '六', '日'][day])
+    .join('、');
+}
+
+/**
+ * 教师不可用时间 → 「教师时间」表行。
+ *
+ * 同一组节次的多个星期合并成一行（`周一、周三 | 1-4`），
+ * 不再是一位教师一天一行；用户反馈的正是「只能分多行」。
+ */
+export function teacherTimeRowsOf(
+  unavailable: { teacherId: string; slotId: string }[],
+  slotById: Map<string, { id: string; day: number; period: number }>,
+  teacherById: Map<string, { id: string; name: string }>,
+): { name: string; days: number[]; periods: number[] }[] {
+  const byTeacher = new Map<string, Map<number, number[]>>();
+  for (const item of unavailable) {
+    const slot = slotById.get(item.slotId);
+    if (!slot) continue;
+    const days = byTeacher.get(item.teacherId) ?? new Map<number, number[]>();
+    days.set(slot.day, [...(days.get(slot.day) ?? []), slot.period]);
+    byTeacher.set(item.teacherId, days);
+  }
+  const rows: { name: string; days: number[]; periods: number[] }[] = [];
+  for (const [teacherId, days] of byTeacher) {
+    const buckets = new Map<string, number[]>();
+    for (const [day, periods] of days) {
+      const key = formatPeriodList(periods);
+      buckets.set(key, [...(buckets.get(key) ?? []), day]);
+    }
+    for (const [periodKey, dayList] of buckets) {
+      rows.push({
+        name: teacherById.get(teacherId)?.name ?? teacherId,
+        days: dayList.sort((a, b) => a - b),
+        periods: parsePeriodList(periodKey),
+      });
+    }
+  }
+  return rows.sort((a, b) => a.name.localeCompare(b.name) || a.days[0] - b.days[0]);
+}

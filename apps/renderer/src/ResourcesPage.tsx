@@ -7,6 +7,7 @@ import { ResourceWorkspace } from './ResourceWorkspace';
 import { download, exportMessage } from './download';
 import { messageOf, uid } from './utils';
 import { splitClassNames } from './teacherAssignment';
+import { parseTeacherTimeRow } from './teacherTimeSheet';
 import { applyDayTemplate, planDayTemplate, weekdayLabel } from './slotTemplate';
 import { isValidSemester, parseDateInput } from '../../../packages/semester/src';
 import { IMPORTANCE_LABELS, RULE_DEFINITIONS } from '../../../packages/constraints/src';
@@ -1038,11 +1039,9 @@ function ResourcesPage({
           }
           const dayText = text(v['星期'] ?? v['周几'] ?? v['day']);
           const slotText = text(v['时间段'] ?? v['时间'] ?? v['slot']);
-          const periods = text(v['节次'] ?? v['period'])
-            .split(/[;；,，、\s]+/)
-            .map((part) => Number(String(part).replace(/[^0-9]/g, '')))
-            .filter((period) => Number.isInteger(period) && period > 0);
-          if (slotText) {
+          const periodText = text(v['节次'] ?? v['period']);
+          if (slotText && !periodText) {
+            // 直接填「周一 第1节」这种完整时段名，仍然优先按名称匹配。
             const slot = findSlot(slotText);
             if (!slot) {
               issues.push('教师时间 第' + row.row + '行时间段不存在：' + slotText);
@@ -1055,21 +1054,24 @@ function ResourcesPage({
             }
             continue;
           }
-          const day = dayMap[dayText] ?? dayMap[dayText.replace(/^星期/, '周')] ?? Number(dayText);
-          if (!day || !periods.length) {
-            issues.push('教师时间 第' + row.row + '行需要填写星期和节次（或直接填时间段）');
+          // 一周多天 + 节次区间：「周一、周三 | 1-4」「周一:1-2；周三:5-6」都支持。
+          const parsed = parseTeacherTimeRow(dayText, periodText);
+          if (parsed.problems.length > 0) {
+            issues.push('教师时间 第' + row.row + '行' + parsed.problems.join('；') + '（可填 周一、周三 / 1-4，或 周一:1-2；周三:5-6）');
             continue;
           }
-          for (const period of periods) {
-            const slot = next.timeSlots.find((item) => item.day === day && item.period === period);
-            if (!slot) {
-              issues.push('教师时间 第' + row.row + '行找不到 ' + DAYS[day] + ' 第' + period + '节');
-              continue;
+          for (const entry of parsed.entries) {
+            for (const period of entry.periods) {
+              const slot = next.timeSlots.find((item) => item.day === entry.day && item.period === period);
+              if (!slot) {
+                issues.push('教师时间 第' + row.row + '行找不到 ' + DAYS[entry.day] + ' 第' + period + '节');
+                continue;
+              }
+              const key = teacher.id + '|' + slot.id;
+              if (seenUnavailable.has(key)) continue;
+              seenUnavailable.add(key);
+              unavailable.push({ teacherId: teacher.id, slotId: slot.id });
             }
-            const key = teacher.id + '|' + slot.id;
-            if (seenUnavailable.has(key)) continue;
-            seenUnavailable.add(key);
-            unavailable.push({ teacherId: teacher.id, slotId: slot.id });
           }
         }
         next.unavailableSlots = unavailable;

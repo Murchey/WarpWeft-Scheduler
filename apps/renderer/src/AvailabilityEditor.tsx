@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { SchoolData } from './types';
 import { applyAvailability } from '../../../packages/availability/src';
 
@@ -21,10 +21,53 @@ function AvailabilityEditor({ data, commit }: { data: SchoolData; commit: Commit
   const [pickedDays, setPickedDays] = useState<number[]>([]);
   const [pickedPeriods, setPickedPeriods] = useState<number[]>([]);
   const [batchMessage, setBatchMessage] = useState('');
+  const [gridOpen, setGridOpen] = useState('');
+  const [painting, setPainting] = useState(false);
 
-  const add = (teacherId: string, slotId: string) => {
-    if (!slotId || unavailable.some((item) => item.teacherId === teacherId && item.slotId === slotId)) return;
-    commit({ ...data, unavailableSlots: [...unavailable, { teacherId, slotId }] }, { invalidate: true });
+  useEffect(() => {
+    const stop = () => setPainting(false);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+  }, []);
+
+  /** 网格单击/拖选：一次提交，避免拖动时每格都触发一次保存。 */
+  const writeCell = (teacherId: string, slotId: string, blocked: boolean) => {
+    const exists = unavailable.some((item) => item.teacherId === teacherId && item.slotId === slotId);
+    if (blocked === exists) return;
+    const next = blocked
+      ? [...unavailable, { teacherId, slotId }]
+      : unavailable.filter((item) => !(item.teacherId === teacherId && item.slotId === slotId));
+    commit({ ...data, unavailableSlots: next }, { invalidate: true });
+  };
+
+  const toggleDay = (teacherId: string, day: number) => {
+    const daySlots = slots.filter((slot) => slot.day === day);
+    if (daySlots.length === 0) return;
+    const allBlocked = daySlots.every((slot) => unavailable.some((item) => item.teacherId === teacherId && item.slotId === slot.id));
+    const ids = new Set(daySlots.map((slot) => slot.id));
+    const next = allBlocked
+      ? unavailable.filter((item) => !(item.teacherId === teacherId && ids.has(item.slotId)))
+      : [...unavailable, ...daySlots
+          .filter((slot) => !unavailable.some((item) => item.teacherId === teacherId && item.slotId === slot.id))
+          .map((slot) => ({ teacherId, slotId: slot.id }))];
+    commit({ ...data, unavailableSlots: next }, { invalidate: true });
+  };
+
+  const togglePeriod = (teacherId: string, period: number) => {
+    const periodSlots = slots.filter((slot) => slot.period === period);
+    if (periodSlots.length === 0) return;
+    const allBlocked = periodSlots.every((slot) => unavailable.some((item) => item.teacherId === teacherId && item.slotId === slot.id));
+    const ids = new Set(periodSlots.map((slot) => slot.id));
+    const next = allBlocked
+      ? unavailable.filter((item) => !(item.teacherId === teacherId && ids.has(item.slotId)))
+      : [...unavailable, ...periodSlots
+          .filter((slot) => !unavailable.some((item) => item.teacherId === teacherId && item.slotId === slot.id))
+          .map((slot) => ({ teacherId, slotId: slot.id }))];
+    commit({ ...data, unavailableSlots: next }, { invalidate: true });
   };
   const remove = (teacherId: string, slotId: string) => {
     commit(
@@ -89,7 +132,7 @@ function AvailabilityEditor({ data, commit }: { data: SchoolData; commit: Commit
         <div><h2>教师不可用时间</h2></div>
         <span className="status-tag muted">单人或批量</span>
       </div>
-      <p className="panel-note">从下拉框选择教师不可用的时间段，添加后会显示为标签；点击标签即可移除。排课时会自动避开这些时间。</p>
+      <p className="panel-note">每位教师一张周网格：点格子切换、按住拖动可连续刷选，点行首/列首切换整天或整节。也可以沿用下方批量设置一次处理多位教师。排课时会自动避开这些时间。</p>
 
       <div className="availability-batch">
         <button type="button" className="ghost-button availability-batch-toggle" onClick={() => setBatchOpen((value) => !value)}>
@@ -178,13 +221,16 @@ function AvailabilityEditor({ data, commit }: { data: SchoolData; commit: Commit
         <div className="availability-list">
           {data.teachers.map((teacher) => {
             const own = slots.filter((slot) => unavailable.some((item) => item.teacherId === teacher.id && item.slotId === slot.id));
-            const remaining = slots.filter((slot) => !own.some((item) => item.id === slot.id));
+            const ownIds = new Set(own.map((slot) => slot.id));
             return (
-              <div className="availability-person" key={teacher.id}>
-                <div className="availability-person-head">
+              <details className="availability-person" key={teacher.id} open={gridOpen === teacher.id}>
+                <summary className="availability-person-head">
                   <strong>{teacher.name}</strong>
                   <small>{own.length > 0 ? own.length + ' 个不可用时间' : '全部时间可用'}</small>
-                </div>
+                  <span className="availability-expand" onClick={(event) => { event.preventDefault(); setGridOpen(gridOpen === teacher.id ? '' : teacher.id); }}>
+                    {gridOpen === teacher.id ? '收起' : '按周网格设置'}
+                  </span>
+                </summary>
                 <div className="availability-chips">
                   {own.length > 0 ? own.map((slot) => (
                     <button
@@ -198,25 +244,76 @@ function AvailabilityEditor({ data, commit }: { data: SchoolData; commit: Commit
                     </button>
                   )) : <span className="availability-empty">未设置</span>}
                 </div>
+                {gridOpen === teacher.id ? (
+                  <div className="availability-grid-wrap">
+                    <p className="availability-grid-hint">点击格子切换该时段；按住并拖动可连续刷选。行首切换整天，列首切换整节。</p>
+                    <table className="availability-grid">
+                      <thead>
+                        <tr>
+                          <th />
+                          {days.map((day) => (
+                            <th key={day}>
+                              <button
+                                type="button"
+                                className="availability-grid-head"
+                                title={'切换 ' + (DAY_LABELS[day - 1] ?? '') + ' 整天'}
+                                onClick={() => toggleDay(teacher.id, day)}
+                              >
+                                {DAY_LABELS[day - 1] ?? '第' + day + '天'}
+                              </button>
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {periods.map((period) => (
+                          <tr key={period}>
+                            <th>
+                              <button
+                                type="button"
+                                className="availability-grid-head"
+                                title={'切换第 ' + period + ' 节整天'}
+                                onClick={() => togglePeriod(teacher.id, period)}
+                              >
+                                第 {period} 节
+                              </button>
+                            </th>
+                            {days.map((day) => {
+                              const slot = slots.find((item) => item.day === day && item.period === period);
+                              if (!slot) return <td key={day} className="availability-grid-empty" />;
+                              const blocked = ownIds.has(slot.id);
+                              return (
+                                <td key={day}>
+                                  <button
+                                    type="button"
+                                    className={'availability-grid-cell' + (blocked ? ' is-blocked' : '')}
+                                    aria-pressed={blocked}
+                                    aria-label={teacher.name + ' ' + (DAY_LABELS[day - 1] ?? '') + ' 第' + period + '节'}
+                                    onPointerDown={() => {
+                                      setPainting(true);
+                                      writeCell(teacher.id, slot.id, !blocked);
+                                    }}
+                                    onPointerEnter={() => {
+                                      if (painting) writeCell(teacher.id, slot.id, true);
+                                    }}
+                                  >
+                                    {blocked ? '禁' : ''}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
                 <div className="availability-actions">
-                  <select
-                    className="availability-select"
-                    value=""
-                    aria-label={'为 ' + teacher.name + ' 添加不可用时间'}
-                    disabled={remaining.length === 0}
-                    onChange={(event) => {
-                      add(teacher.id, event.target.value);
-                      event.currentTarget.value = '';
-                    }}
-                  >
-                    <option value="">{remaining.length === 0 ? '全部时间已设置' : '+ 添加不可用时间'}</option>
-                    {remaining.map((slot) => <option key={slot.id} value={slot.id}>{slot.label}</option>)}
-                  </select>
                   {own.length > 0 ? (
                     <button type="button" className="availability-clear" onClick={() => clear(teacher.id)}>清空</button>
                   ) : null}
                 </div>
-              </div>
+              </details>
             );
           })}
         </div>
