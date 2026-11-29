@@ -155,6 +155,34 @@ function sanitizeOrphanReferences(data) {
         : klass,
     );
   }
+  // 走班组（班会/合班/拆班）引用的班级/教师/学科/固定时段被删掉后，
+  // 同样会让之后每次保存都报「引用了不存在的 X」。按引用修掉，而不是整组丢弃：
+  // 抽掉的班级会变成单班课，抽掉的并行班会留下没人教的空组，因此整组删除更安全。
+  if (Array.isArray(data.electiveGroups)) {
+    data.electiveGroups = data.electiveGroups
+      .map((group) => {
+        if (!group || typeof group !== 'object') return null;
+        const memberClassIds = (Array.isArray(group.classIds) ? group.classIds : []).filter((id) => classIds.has(id));
+        const blocks = (Array.isArray(group.blocks) ? group.blocks : [])
+          .filter((block) => block && teacherIds.has(block.teacherId))
+          .map((block) => {
+            if (!block.subjectId || subjectIds.has(block.subjectId)) return block;
+            const { subjectId: _dropped, ...rest } = block;
+            return rest;
+          });
+        const fixedSlotIds = (Array.isArray(group.fixedSlotIds) ? group.fixedSlotIds : []).filter((id) => slotIds.has(id));
+        const subjectOk = subjectIds.has(group.subjectId);
+        // 学科没了、班级没了、或者并行班没了，这个组已无法表达，整组删除。
+        if (!subjectOk || memberClassIds.length === 0 || blocks.length === 0) return null;
+        return {
+          ...group,
+          classIds: memberClassIds,
+          blocks,
+          ...(Array.isArray(group.fixedSlotIds) ? { fixedSlotIds } : {}),
+        };
+      })
+      .filter(Boolean);
+  }
   if (Array.isArray(data.teachers)) {
     const classNames = new Set(
       (Array.isArray(data.classes) ? data.classes : []).map((item) => String(item.name ?? '').trim().toLowerCase()),

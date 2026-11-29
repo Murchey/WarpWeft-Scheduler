@@ -33,6 +33,24 @@
 5. **服务端提示**：将“本机服务端”改为“服务端”，增加当前访问地址和“多人同时编辑会整库覆盖”的提示。
 6. **Linux 登录架构**：`users.json`、scrypt 密码哈希、Bearer session、登录页；只有 Linux 服务端显示“用户与密码”，Electron 客户端不显示。
 
+## 2b. 2026-11 用户反馈批次在 Linux 侧的同步
+
+本批改动（班主任隐含绑定、走班组固定时段、并行班分学科、教师时间多天、schema v5）
+全部落在**桌面与 Linux 共用的代码**里，因此 Linux 不需要另写一套：
+
+| 层 | 处理 |
+|---|---|
+| `server/api/api.cjs` | 直接共用：班主任隐含绑定、撤销记录不挡保存、走班组孤儿引用修复都在这份文件 |
+| `resources/solver/warpweft-solver.jar` | 直接共用：走班组固定时段预留、并行班分学科在 Java 里 |
+| `data-schema.json` | 直接共用：v5，`/api/health` 与构建清单同步 |
+| 渲染层（待排区、周网格、联动课表） | Linux **服务端包**不含 UI；走 `dist/linux/warpweft-linux-webapp-0.1.1.tar.gz` |
+| `linux_server/*` 脚本 | 无需改动：没有写死 schema 版本，`verify.sh` / `verify-manifest.cjs` 都从清单读版本 |
+
+**注意**：schema 从 4 升到 5，旧服务端 + 新客户端会被客户端的 min-schema 检查拦住
+（「服务端版本过旧」），升级必须服务端与客户端成套更新；这是有意的护栏。
+
+---
+
 ## 3. 已知限制（未在本轮改变）
 
 - 单个 JSON 工作区，保存是整库覆盖，最后写入者获胜；不做多用户合并。部署指南要求同一时间只保留一位编辑者。
@@ -58,7 +76,7 @@ Linux 入口和桌面入口继续共用 `server/api/api.cjs`，没有另写一�
 - **构建清单**：`npm run dist:linux` 会在包根写入 `warpweft-build.json`，记录版本、schema、capabilities、官网资源数量，以及 `dist/site/index.html`、`server/api/api.cjs`、`linux_server/server.cjs`、`data-schema.json`、Solver jar 的 SHA-256。（Linux 包不含桌面 UI，因此没有 `dist/index.html` 条目。）
 - **安装后自检**：`linux_server/verify.sh` 在 health/schema 检查后调用 `verify-manifest.cjs`，把运行中的 `appVersion` / `schemaVersion` / `solverProtocol` / `capabilities` 与构建清单对比，并校验五个关键文件及 renderer 资源哈希；半覆盖升级、只替换 UI 或只替换 API 会直接失败。
 - **构建资源检查**：`scripts/build-linux-server.cjs` 会解析 `dist/site/index.html` 的本地 `src`/`href`，确认官网引用的 JS/CSS/图标都进入包内，并硬断言站点文件（`index.html`、`site-config.json`、`og-cover.png`）随包携带，避免“服务能启动但官网白屏”。
-- **最新包**：`dist/linux/warpweft-linux-server-0.1.0.tar.gz` 已按当前 `dist/site`、`data-schema.json`、Solver jar 重新构建；解压后启动并用 `WARPVEFT_BASE_URL=http://127.0.0.1:4321 bash linux_server/verify.sh` 实测通过。
+- **最新包**：`dist/linux/warpweft-linux-server-0.1.1.tar.gz` 已按当前 `dist/site`、`data-schema.json`（v5）、Solver jar 重新构建；解压后启动实测 `/api/health` 返回 schema v5、新 capabilities 齐全，含 `fixedSlotIds` / 并行班 `subjectId` 的走班组可以正常保存与回读。
 
 ### 仍然保留的平台差异（不是能力缺失）
 

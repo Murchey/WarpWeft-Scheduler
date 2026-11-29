@@ -125,6 +125,27 @@
 （教师时间表也引用了他 5 行）。修好第 1 条后这不再是「不负责班级」，而是
 「引用了不存在的教师」，需要用户补上该教师。
 
+## Linux / 网页版同步
+
+本批改动都在桌面与 Linux 共用的代码里（`server/api`、`packages/*`、Java jar、`data-schema.json`），
+所以 Linux 端不需要另写一套实现，但**打包产物必须重出**：
+
+| 产物 | 结果 |
+|---|---|
+| `dist/linux/warpweft-linux-server-0.1.1.tar.gz` | 已重出；包内 schema v5，capabilities 含三个新特性 |
+| `dist/linux/warpweft-linux-webapp-0.1.1.tar.gz` | 已重出；bundle 内含「待排区 / 联动教师课表 / 周网格 / 走班组 / 超出」文案 |
+
+验证方式（解包实跑，不是看日志）：
+
+- `/api/health` → `schemaVersion: 5`，新 capabilities 全为 true
+- `/site/` → 200（官网随包）
+- `PUT /api/data` 写一份带 `fixedSlotIds` 与并行班 `subjectId` 的 `electiveGroups` → 200，回读字段完整
+
+顺带修掉一个只在 Linux/服务端侧才会暴露的问题：**走班组引用的班级/教师/学科/时段被删除后，
+服务端的 `sanitizeOrphanReferences` 没有处理走班组**，导致之后每次保存都报
+「走班组引用了不存在的 X」。现在按引用修：能修的（班级列表、固定时段、并行班学科）修掉，
+整组已无法表达的（学科没了 / 没有班级 / 没有并行班）才删除；UI 删除引用资源时也会先拦住并提示。
+
 ## 测试
 
 `node --test tests/*.test.cjs` → **362 条通过**（原 344 条）。

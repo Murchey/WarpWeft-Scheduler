@@ -297,3 +297,62 @@ test('已撤销的调代课记录不再参与课表引用校验', () => {
   data.adjustments[0].status = 'unknown';
   assert.match(validateData(data), /状态无效/);
 });
+
+test('删除被走班组引用的班级/教师后，sanitize 会修掉引用而不是让保存永远失败', () => {
+  const { validateData, sanitizeOrphanReferences } = require('../server/api/api.cjs');
+  const base = () => ({
+    school: { id: 's', name: 'x' },
+    classes: [{ id: 'c1', name: '一班', size: 40 }, { id: 'c2', name: '二班', size: 40 }],
+    teachers: [{ id: 't1', name: '王老师' }, { id: 't2', name: '李老师' }],
+    subjects: [{ id: 's1', name: '班会' }, { id: 's2', name: '地理选' }],
+    rooms: [{ id: 'r1', name: '教室', capacity: 45, type: '普通教室' }],
+    timeSlots: [{ id: 'sl1', day: 4, period: 7, label: '周四 第7节' }],
+    coursePlans: [],
+    electiveGroups: [{
+      id: 'g1', name: '班会', subjectId: 's1', weeklyPeriods: 1,
+      classIds: ['c1', 'c2'], fixedSlotIds: ['sl1'],
+      blocks: [{ id: 'b1', name: '班会', teacherId: 't1' }],
+    }],
+    unavailableSlots: [],
+    candidate: { entries: [] },
+    published: { entries: [] },
+  });
+
+  // 删掉一个参与班级：组内班级收缩，其余保留。
+  const removeClass = base();
+  removeClass.classes = removeClass.classes.filter((k) => k.id !== 'c2');
+  assert.match(validateData(removeClass), /不存在的班级/);
+  const fixedClass = sanitizeOrphanReferences(removeClass);
+  assert.equal(validateData(fixedClass), null);
+  assert.deepEqual(fixedClass.electiveGroups[0].classIds, ['c1']);
+
+  // 删掉并行班教师：这组已经没人教了，整组删除。
+  const removeTeacher = base();
+  removeTeacher.teachers = removeTeacher.teachers.filter((t) => t.id !== 't1');
+  assert.match(validateData(removeTeacher), /不存在的教师/);
+  const fixedTeacher = sanitizeOrphanReferences(removeTeacher);
+  assert.equal(validateData(fixedTeacher), null);
+  assert.equal(fixedTeacher.electiveGroups.length, 0);
+
+  // 删掉固定时段：只丢那一条固定，组本身保留。
+  const removeSlot = base();
+  removeSlot.timeSlots = [{ id: 'sl2', day: 1, period: 1, label: '周一 第1节' }];
+  assert.match(validateData(removeSlot), /不存在的固定时间/);
+  const fixedSlot = sanitizeOrphanReferences(removeSlot);
+  assert.equal(validateData(fixedSlot), null);
+  assert.deepEqual(fixedSlot.electiveGroups[0].fixedSlotIds, []);
+
+  // 并行班学科被删：退回组学科，而不是让整组报错。
+  const removeBlockSubject = base();
+  removeBlockSubject.electiveGroups[0].blocks = [{ id: 'b1', name: '地理', teacherId: 't1', subjectId: 's2' }];
+  removeBlockSubject.subjects = [{ id: 's1', name: '班会' }];
+  assert.match(validateData(removeBlockSubject), /不存在的学科/);
+  const fixedBlock = sanitizeOrphanReferences(removeBlockSubject);
+  assert.equal(validateData(fixedBlock), null);
+  assert.equal(fixedBlock.electiveGroups[0].blocks[0].subjectId, undefined);
+
+  // 干净数据不被改动。
+  const clean = base();
+  const untouched = sanitizeOrphanReferences(clean);
+  assert.deepEqual(untouched.electiveGroups, base().electiveGroups);
+});

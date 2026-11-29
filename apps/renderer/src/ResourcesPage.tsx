@@ -235,6 +235,29 @@ function ResourcesPage({
         return { ...teacher, classes: remaining.join('、') || undefined };
       });
     }
+    // 走班组同样引用班级/教师/学科/时段：删掉被引用的资源后必须一起修，
+    // 否则保存会被「走班组引用了不存在的 X」拦住。规则与服务端 sanitize 一致。
+    // 规则与服务端 sanitizeOrphanReferences 一致：能修的引用修掉，整组已无法表达的才删除。
+    if ((next.electiveGroups ?? []).length > 0) {
+      const classGone = (id: string) => !next.classes.some((klass) => klass.id === id);
+      const teacherGone = (id: string) => !next.teachers.some((teacher) => teacher.id === id);
+      const subjectGone = (id: string) => !next.subjects.some((subject) => subject.id === id);
+      const slotGone = (id: string) => !next.timeSlots.some((slot) => slot.id === id);
+      next.electiveGroups = (next.electiveGroups ?? [])
+        .map((group) => {
+          if (subjectGone(group.subjectId)) return null;
+          const classIds = group.classIds.filter((id) => !classGone(id));
+          const blocks = group.blocks
+            .filter((block) => !teacherGone(block.teacherId))
+            .map((block) =>
+              block.subjectId && subjectGone(block.subjectId) ? { ...block, subjectId: undefined } : block,
+            );
+          if (classIds.length === 0 || blocks.length === 0) return null;
+          const fixedSlotIds = (group.fixedSlotIds ?? []).filter((id) => !slotGone(id));
+          return { ...group, classIds, blocks, ...(group.fixedSlotIds ? { fixedSlotIds } : {}) };
+        })
+        .filter((group): group is NonNullable<typeof group> => Boolean(group));
+    }
     return next;
   };
   const remove = async (
@@ -259,6 +282,20 @@ function ResourcesPage({
     }
     if (collection === 'timeSlots' && data.coursePlans.some((plan) => fixedSlotIdsOf(plan).includes(id))) {
       setError('该时间段仍被教学计划设为固定时间，请先调整相关计划');
+      return;
+    }
+    // 走班组也引用班级/教师/学科/固定时段：直接删会连带拆掉或删掉整个走班组，
+    // 这是用户看不见的数据损失，所以和教学计划一样先拦住。
+    const electiveGroups = data.electiveGroups ?? [];
+    const electiveRefs = (predicate: (group: (typeof electiveGroups)[number]) => boolean) =>
+      electiveGroups.filter(predicate).map((group) => group.name).join('、');
+    const blocked =
+      (collection === 'classes' && electiveRefs((group) => group.classIds.includes(id)))
+      || (collection === 'teachers' && electiveRefs((group) => group.blocks.some((block) => block.teacherId === id)))
+      || (collection === 'subjects' && electiveRefs((group) => group.subjectId === id || group.blocks.some((block) => block.subjectId === id)))
+      || (collection === 'timeSlots' && electiveRefs((group) => (group.fixedSlotIds ?? []).includes(id)));
+    if (blocked) {
+      setError('该记录仍被走班组「' + blocked + '」引用，请先调整或删除相关走班组');
       return;
     }
     if (!(await confirmDialog({ tone: 'danger', title: '删除记录', message: '确定删除这条记录？', detail: '删除后候选课表会失效，需要重新排课；已保存的正式版不受影响。', confirmLabel: '删除' }))) return;
