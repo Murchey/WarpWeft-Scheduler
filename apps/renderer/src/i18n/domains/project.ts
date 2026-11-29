@@ -56,6 +56,7 @@ export const projectMessages = {
   'launcher.opening': '正在打开…',
   'launcher.openProject': '打开工程',
   'launcher.newProject': '新建工程',
+  'launcher.renameProject': '重命名工程',
   'launcher.newProjectHint': '新建一个空白工程并打开；当前工作区若有未保存改动会先确认。',
   'launcher.newProjectDialog.title': '新建工程',
   'launcher.newProjectDialog.lead': '起一个工程名，创建后会立即打开这个空白工程。',

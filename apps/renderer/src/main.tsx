@@ -1520,12 +1520,18 @@ function App() {
     }
   };
 
-  const renameProjectById = async (id: string, name: string) => {
+  /**
+   * 重命名工程。返回是否成功：启动页据此决定要不要退出"就地编辑"状态，
+   * 失败时保留用户已经输入的名字，不用重新打一遍。
+   */
+  const renameProjectById = async (id: string, name: string): Promise<boolean> => {
     try {
       await renameProjectApi(id, name);
       await refreshProjects();
+      return true;
     } catch (cause) {
       reportProjectFailure(cause);
+      return false;
     }
   };
 
@@ -2581,7 +2587,7 @@ function App() {
           onOpen={(id) => void openProjectById(id)}
           onNewProject={openNewProjectDialog}
           onImport={(file) => void importProjectFile(file)}
-          onRename={(id, name) => void renameProjectById(id, name)}
+          onRename={(id, name) => renameProjectById(id, name)}
           onDelete={(id) => void deleteProjectById(id)}
           onRefresh={() => void refreshProjects()}
           onToggleStartup={toggleLauncherAlways}

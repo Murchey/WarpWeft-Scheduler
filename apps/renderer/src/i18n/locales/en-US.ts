@@ -224,6 +224,7 @@ export const enUS = {
   'launcher.opening': 'Opening…',
   'launcher.openProject': 'Open project',
   'launcher.newProject': 'New project',
+  'launcher.renameProject': 'Rename project',
   'launcher.newProjectHint': 'Create a blank project and open it. Unsaved changes in the current workspace are confirmed first.',
   'launcher.newProjectDialog.title': 'New project',
   'launcher.newProjectDialog.lead': 'Name the project; it opens immediately as a blank workspace.',

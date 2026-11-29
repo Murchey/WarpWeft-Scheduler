@@ -25,7 +25,8 @@ export interface ProjectLauncherProps {
   /** 主入口「新建工程」：弹出命名对话框，确认后新建空白工程并打开。 */
   onNewProject: () => void;
   onImport: (file: File) => void;
-  onRename: (id: string, name: string) => void;
+  /** 返回 false 表示重命名失败：启动页会保留输入内容，让用户改完再试。 */
+  onRename: (id: string, name: string) => Promise<boolean> | boolean | void;
   onDelete: (id: string) => void;
   onRefresh: () => void;
   onToggleStartup: (value: boolean) => void;
@@ -42,6 +43,7 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
   const { dateTime } = useFormatters();
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
 
   const lastProject = props.lastProjectId
     ? props.projects.find((item) => item.id === props.lastProjectId) || null
@@ -52,12 +54,31 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
   const featured = lastProject || activeProject || props.projects[0] || null;
   const others = props.projects.filter((item) => item.id !== (featured && featured.id));
 
-  const submitRename = (id: string) => {
-    const name = renameDraft.trim();
-    if (!name) return;
-    props.onRename(id, name);
+  const startRename = (id: string, currentName: string) => {
+    setRenamingId(id);
+    setRenameDraft(currentName);
+  };
+
+  const cancelRename = () => {
     setRenamingId(null);
     setRenameDraft('');
+  };
+
+  /**
+   * 提交重命名。失败（重名、超长、网络）时保持编辑状态并保留输入，
+   * 否则用户要重新打一遍名字——这在启动页这种一次性操作里尤其烦。
+   */
+  const submitRename = async (id: string) => {
+    const name = renameDraft.trim();
+    if (!name || renameBusy) return;
+    setRenameBusy(true);
+    try {
+      const result = await props.onRename(id, name);
+      if (result === false) return;
+      cancelRename();
+    } finally {
+      setRenameBusy(false);
+    }
   };
 
   return (
@@ -109,7 +130,34 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
         {featured ? (
           <section className="launcher-featured">
             <span className="launcher-featured-label">{t('launcher.lastUsed')}</span>
-            <b className="launcher-featured-name">{featured.name}</b>
+            {/* 这张卡片就是"当前选中的工程"，重命名入口必须在这里，
+                不能只有下面的列表行能改名。编辑态与列表行保持一致（就地输入）。 */}
+            {renamingId === featured.id ? (
+              <div className="launcher-featured-rename">
+                <input
+                  className="launcher-rename-input"
+                  autoFocus
+                  value={renameDraft}
+                  aria-label={t('launcher.renameProject')}
+                  maxLength={60}
+                  onChange={(event) => setRenameDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') submitRename(featured.id);
+                    if (event.key === 'Escape') cancelRename();
+                  }}
+                />
+                <button
+                  className="action-button"
+                  disabled={renameBusy || !renameDraft.trim() || renameDraft.trim() === featured.name}
+                  onClick={() => void submitRename(featured.id)}
+                >
+                  {renameBusy ? t('common.saving') : t('common.save')}
+                </button>
+                <button className="ghost-button" disabled={renameBusy} onClick={cancelRename}>{t('common.cancel')}</button>
+              </div>
+            ) : (
+              <b className="launcher-featured-name">{featured.name}</b>
+            )}
             <div className="launcher-featured-meta">
               <span>{featured.schoolName || '—'}</span>
               <span>
@@ -124,6 +172,13 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
             <div className="launcher-featured-actions">
               <button className="action-button" disabled={props.busy} onClick={() => props.onOpen(featured.id)}>
                 {props.busy ? t('launcher.opening') : t('launcher.openProject')} <span>→</span>
+              </button>
+              <button
+                className="ghost-button"
+                disabled={props.busy || renamingId === featured.id}
+                onClick={() => startRename(featured.id, featured.name)}
+              >
+                {t('launcher.renameProject')}
               </button>
               {props.online === false ? (
                 <button className="ghost-button" onClick={props.onOpenSettings}>{t('launcher.fixConnection')}</button>
@@ -150,12 +205,18 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
                         onChange={(event) => setRenameDraft(event.target.value)}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') submitRename(project.id);
-                          if (event.key === 'Escape') setRenamingId(null);
+                          if (event.key === 'Escape') cancelRename();
                         }}
                       />
                       <div className="launcher-row-actions">
-                        <button className="ghost-button" onClick={() => submitRename(project.id)}>{t('common.save')}</button>
-                        <button className="ghost-button" onClick={() => setRenamingId(null)}>{t('common.cancel')}</button>
+                        <button
+                          className="ghost-button"
+                          disabled={renameBusy || !renameDraft.trim() || renameDraft.trim() === project.name}
+                          onClick={() => void submitRename(project.id)}
+                        >
+                          {renameBusy ? t('common.saving') : t('common.save')}
+                        </button>
+                        <button className="ghost-button" disabled={renameBusy} onClick={cancelRename}>{t('common.cancel')}</button>
                       </div>
                     </>
                   ) : (
@@ -174,13 +235,7 @@ export function ProjectLauncher(props: ProjectLauncherProps) {
                       </div>
                       <div className="launcher-row-actions">
                         <button className="ghost-button" disabled={props.busy} onClick={() => props.onOpen(project.id)}>{t('common.open')}</button>
-                        <button
-                          className="ghost-button"
-                          onClick={() => {
-                            setRenamingId(project.id);
-                            setRenameDraft(project.name);
-                          }}
-                        >
+                        <button className="ghost-button" onClick={() => startRename(project.id, project.name)}>
                           {t('common.rename')}
                         </button>
                         <button className="ghost-button is-danger" onClick={() => props.onDelete(project.id)}>{t('common.delete')}</button>

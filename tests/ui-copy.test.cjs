@@ -75,3 +75,29 @@ test('新建工程走同一个命名对话框，不再另造一个弹窗', () =>
   // 对话框标题/按钮必须随模式切换，否则从启动页新建时会显示"保存为工程"。
   assert.ok(main.includes("creatingProject ? 'launcher.newProjectDialog.title'"), '对话框标题没有按模式切换');
 });
+
+test('启动页的「上次打开」卡片必须有重命名入口', () => {
+  const launcher = readSource('ProjectLauncher.tsx');
+  // 回归：这张卡片就是"当前选中的工程"，之前只有下面的列表行能改名，
+  // 用户在第一屏看不到针对当前工程的改名按钮。
+  const featured = launcher.match(/launcher-featured[\s\S]*?launcher-featured-actions[\s\S]{0,900}/);
+  assert.ok(featured, '未找到 featured 区块');
+  assert.match(featured[0], /launcher\.renameProject/, 'featured 卡片缺少重命名按钮');
+  assert.match(featured[0], /startRename\(featured\.id, featured\.name\)/, '重命名按钮应带上该工程的 id 与当前名');
+  // 编辑态也要在卡片里，而不是跳去列表行
+  assert.match(launcher, /launcher-featured-rename/, '缺少 featured 卡片的内联编辑态');
+  assert.match(launcher, /aria-label=\{t\('launcher\.renameProject'\)\}/, '重命名输入框缺少无障碍标签');
+});
+
+test('重命名失败时保留编辑状态，不把用户输入清掉', () => {
+  const launcher = readSource('ProjectLauncher.tsx');
+  // onRename 返回 false 时必须停在编辑态，否则用户要重新打一遍名字。
+  assert.match(launcher, /if \(result === false\) return;/, '重命名失败时不应退出编辑态');
+  assert.match(launcher, /cancelRename\(\)/, '成功后应退出编辑态');
+});
+
+test('重命名输入与原名称相同时保存按钮禁用', () => {
+  const launcher = readSource('ProjectLauncher.tsx');
+  assert.match(launcher, /renameDraft\.trim\(\) === featured\.name/, 'featured 卡片未比较原名');
+  assert.match(launcher, /renameDraft\.trim\(\) === project\.name/, '列表行未比较原名');
+});
