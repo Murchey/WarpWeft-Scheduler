@@ -1,0 +1,139 @@
+# 用户反馈 6 项：落地记录（2026-11-29）
+
+> 方案见 `docs/feature-requests-2026-11-29.md`。本文只记录**已经进代码并验证过**的部分。
+
+## 状态
+
+| 项 | 状态 | 关键改动 |
+|---|---|---|
+| 1 班主任导致「不负责 XX 班」 | ✅ | 班主任本班改为隐含绑定，四处校验同口径 |
+| 2 班会课指定节次 | ✅ | 走班组新增 `fixedSlotIds`（契约 / Java / 界面 / 导入） |
+| 2C 课时算术提示 | ✅ | 提示改成「课时 + 走班 > 时间格，超出 N 节」 |
+| 3 教师禁排一周多天 | ✅ | 一行多天 / 节次区间 / 不同天不同节次 + 周网格 |
+| 4 拆班两位老师不同学科 | ✅ | 并行班新增 `subjectId`，统计与导出按并行班学科计数 |
+| 5 待排区 | ✅ | 课表下方待排区，可点选/拖动放回，也可把已排课程退回 |
+| 6 联动教师课表 | ✅ | 选中课程时右侧显示该教师整周课表，可互相点选 |
+| 7 导入透明 | ✅ | 走班组表、未识别列提示、schema v5 |
+
+## 1 班主任隐含绑定
+
+**问题**：导入把班主任回写到「负责班级」，而该列语义是「留空 = 不限」。
+回写后变成「只限本班」，该教师所有跨班课被判为「不负责班级」。
+实测用户那份 xlsx 会误报 **55 条计划 / 30 位教师**。
+
+**改法**：负责班级 = 显式列表 ∪ 本人担任班主任的班；列表为空仍是「不限」。五处同口径：
+
+- `apps/renderer/src/teacherAssignment.ts` `classIdsForTeacher`
+- `packages/validation/src.ts` `validateInput`
+- `server/api/api.cjs` `validateData`（`boundClassNamesOf`）
+- `services/solver-java/.../SolverProtocol.java`
+- `apps/renderer/src/main.tsx` `preflight`
+
+界面在「负责班级」列与选择框里标注「班主任：某班」，让隐含绑定可见。
+
+**验证**（`validateData` A/B）：
+
+```
+负责班级留空（不限） + 排 2 班            => null
+负责班级=3 班 + 排 2 班                    => 教师「王某金」不负责班级「高一（2）班」
+负责班级=3 班 + 排本班（班主任隐含）        => null
+```
+
+## 2 走班组固定时段
+
+`ElectiveGroup.fixedSlotIds`，第 i 次课固定在 `fixedSlotIds[i]`。
+
+- Java：`ElectiveGroup` 加字段，`placeElectiveGroup(state, data, group, lesson, random)`
+  在有固定时段时只尝试该时段，并且**先 `reserveGroupFixed` 占位**再排常规课，
+  否则「周四第7节」会被普通课抢走。
+- 界面：走班组卡片新增「固定时间」按钮，复用 `FixedSlotsDialog`，上限 = 每周节数；
+  缩短周节数时自动截断固定列表，避免留下非法数据。
+- 导入：`走班组` 表第 5 列「固定时间」。
+- 校验：API 报「固定时间不存在 / 重复 / 超过每周节数」；Java 协议同样拦。
+
+## 2C 课时算术
+
+`electiveSlack` 增加 `load` / `slotCount` / `overflow`，并新增 `overfull` 桶。
+提示分两支：
+
+- `slack === 0`：课时正好占满全部时间格 → 提示「占满全部时间格」并给三种解法；
+- `load + need > slotCount`：→「排 13 节 + 走班 3 格 > 15 格，超出 2 节」。
+
+## 3 教师时间
+
+新增解析器（`packages/import-export`，渲染层经 `teacherTimeSheet.ts` 复用）：
+
+| 写法 | 结果 |
+|---|---|
+| `周一` + `1;2` | 原格式，不变 |
+| `周一、周三` + `1-4` | 两个星期 × 4 节 = 8 条 |
+| `1 - 4`（带空格） | 仍然解析成 1–4（旧实现静默只禁首末两节） |
+| `周一:1-2；周三:5-6` | 不同天不同节次 |
+
+无法识别的片段会**报错**而不是静默丢弃。模板导出把同节次的星期合并成一行：
+用户那份数据 265 行 → 约 120 行。
+
+界面：每位教师一张周网格，点选/拖动刷选，行首列首切换整天整节。
+
+## 4 拆班不同学科
+
+`ElectiveBlock.subjectId`（缺省沿用组学科）。求解器写入 Entry 时用
+`block.resolvedSubjectId(group.subjectId)`，输出条目也带上 `subjectId`。
+
+下游统一走 `entrySubjectId()` / `entrySubjectName()`（`selectors.ts`）：
+课表卡片、导出、统计（`SubjectRow.elective` + 导出列「走班课时」）。
+
+## 5 待排区
+
+课表下方固定一条待排区，列出当前班级/教师未排课时：
+
+- 点一条 → 课表里可放的空格显示虚线高亮 → 点空格放回；
+- 直接拖进课表（`application/x-warpweft-plan`）；
+- 选中已排课程 → 「把选中课程退回待排区」。
+
+判定复用 `checkPlacePlan`（固定时间 / 配对 / 时段类型 / 教师不可用 / 班级教师冲突），
+教室由 `roomForPlacement` 自动挑（优先「班级名+教室」，再按类型容量）。
+
+## 6 联动教师课表
+
+选中任意课程 → 右侧面板显示该教师整周课表，点右栏任一格会选中对应课程、
+左侧同步高亮。「联动教师课表」开关可关闭；窄屏（<1180px）自动改为上下堆叠；
+打印与沉浸模式下隐藏。
+
+## 7 导入透明
+
+- 模板新增「走班组」表（简化模式也导出），一行写完班会/合班/拆班，
+  支持固定时间与并行班各自学科。
+- 表头为空但有内容的列不再静默丢弃：导入预览列出列名与前几行内容，
+  并提示改写成「固定时间」「走班组固定时间」或「排课规则」。
+- 模板导出改为带当前工作区数据（导出即现状）。
+- `data-schema.json` → v5，声明 `electiveFixedSlots` / `electiveBlockSubjects` /
+  `teacherAvailabilityMultiDay`，旧服务端会被 min-schema 检查拦住而不是默默排错。
+
+## 用户那份真实数据的实测
+
+`docs/test-data/warpweft-data-2026-11-28.xlsx`：
+
+| 项 | 结果 |
+|---|---|
+| 班级 / 教师 / 教学计划 | 42 / 182 / 547 |
+| 教师时间 | 265 行，全部解析成功，共 789 个禁排格（旧实现同口径 806，差异来自重复格去重） |
+| 未识别列 | 「学科」C 列、「教学计划」K 列，现在会在预览里提示 |
+| 导入后 `validateData` | `null`（通过） |
+
+唯一仍需用户补的数据：教学计划里 14 行引用「朱某康」，但教师表 182 人里没有这个人
+（教师时间表也引用了他 5 行）。修好第 1 条后这不再是「不负责班级」，而是
+「引用了不存在的教师」，需要用户补上该教师。
+
+## 测试
+
+`node --test tests/*.test.cjs` → **362 条通过**（原 344 条）。
+
+新增/更新：
+
+- `tests/java-electives.test.cjs`：固定时段落在指定格、预留不被常规课抢占、
+  两个并行班不同学科、固定时段不存在被拒。
+- `tests/elective-slack.test.cjs`：`overfull` 桶与「超出 N 节」文案。
+- `tests/teacher-time-sheet.test.cjs`（新）：多天、区间、带空格、不同天不同节次、旧格式回归、模板合并。
+- `tests/dnd.test.cjs`：`checkPlacePlan` 六种拒绝原因、`roomForPlacement` 选教室。
+- `tests/import-export.test.cjs`：未识别列、走班组表导出与回读。

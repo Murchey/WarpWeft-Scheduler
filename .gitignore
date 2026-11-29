@@ -68,3 +68,6 @@ services/solver-java/build/
 
 # FullSolver local dependencies (copied from services/solver-java/lib)
 server/fullsolver/lib/
+
+# 学校真实数据与截图仅本地留存，不入库
+docs/test-data/
