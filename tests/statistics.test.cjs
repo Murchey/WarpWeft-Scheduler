@@ -201,3 +201,22 @@ test('empty workspace produces zeroed rows instead of NaN', async () => {
 });
 
 
+
+test('未指定教师的计划聚成「未指定教师」一行，而不是空名字', async () => {
+  const { buildStats } = await loadStats();
+  const input = baseInput();
+  input.coursePlans = [
+    ...input.coursePlans,
+    { id: 'p9', classId: 'c1', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+  ];
+  input.entries = [
+    ...input.entries,
+    { id: 'e9', coursePlanId: 'p9', classId: 'c1', teacherId: '', roomId: 'r1', slotId: 'd2-p2' },
+  ];
+  const report = buildStats(input);
+  const blank = report.teachers.find((row) => row.id === '');
+  assert.ok(blank, '未指定教师的课时应有一条汇总行');
+  assert.equal(blank.name, '未指定教师');
+  assert.equal(blank.planned, 1);
+  assert.equal(blank.placed, 1);
+});

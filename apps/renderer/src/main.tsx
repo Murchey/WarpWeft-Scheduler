@@ -57,6 +57,7 @@ import type { RunProgress, ShortRunRecord } from './runConfig';
 import { isWorkspaceArchive, workspaceArchiveFileName } from './workspaceProject';
 import { EmptyState, RunProgressView } from './runViews';
 import { entrySubjectId, entrySubjectName, findClass, findRoom, findSubject, findTeacher, missingPlans, planOf, planSubjectName } from './selectors';
+import { isUnassignedTeacherId, normalizeStoredData, restoreUnassignedTeachers, solverTeacherId } from './unassignedTeacher';
 import { RunsPage } from './RunsPage';
 import { InspectionPage } from './InspectionPage';
 import { KIND_LABELS, inspectTimetable, reportRows, slotKindAcceptsPlan, weekMask, weeksOverlap } from '../../../packages/inspection/src';
@@ -362,20 +363,7 @@ function fmtTime(value?: string): string {
 }
 
 
-const UNASSIGNED_TEACHER_PREFIX = '__unassigned__:';
 
-function solverTeacherId(plan: CoursePlan): string {
-  return plan.teacherId?.trim() ? plan.teacherId : UNASSIGNED_TEACHER_PREFIX + plan.id;
-}
-
-function restoreUnassignedTeachers(output: SolverOutput): SolverOutput {
-  return {
-    ...output,
-    entries: output.entries.map((entry) =>
-      entry.teacherId?.startsWith(UNASSIGNED_TEACHER_PREFIX) ? { ...entry, teacherId: '' } : entry,
-    ),
-  };
-}
 
 function toSolverInput(
   data: SchoolData,
@@ -964,7 +952,7 @@ function App() {
   }, [view, entityId, weekFilter, weekNo, overlayDate]);
 
   const loadWorkspace = useCallback(async () => {
-    const loaded = await loadData();
+    const loaded = normalizeStoredData(await loadData());
     setData(loaded);
     setLoadError('');
     setApiOnline(true);
@@ -1229,7 +1217,8 @@ function App() {
     }
   };
 
-  const loadWorkspaceSnapshot = (next: SchoolData) => {
+  const loadWorkspaceSnapshot = (rawNext: SchoolData) => {
+    const next = normalizeStoredData(rawNext);
     setData(next);
     setResult(next.candidate ?? next.published ?? null);
     setSelectedClassId(next.classes[0]?.id ?? '');
@@ -1279,7 +1268,8 @@ function App() {
     })();
   }, [data, apiOnline, refreshProjects, reportProjectFailure]);
 
-  const applyOpenedProject = (next: { project: ProjectMeta; activeId: string | null; data: SchoolData }) => {
+  const applyOpenedProject = (opened: { project: ProjectMeta; activeId: string | null; data: SchoolData }) => {
+    const next = { ...opened, data: normalizeStoredData(opened.data) };
     window.localStorage.setItem(ACTIVE_PROJECT_KEY, next.project.id);
     setActiveProjectId(next.activeId ?? next.project.id);
     setData(next.data);
@@ -1812,14 +1802,19 @@ function App() {
     const roomIds = new Set(data.rooms.map((item) => item.id));
     const slotIds = new Set(data.timeSlots.map((item) => item.id));
     const planIds = new Set(data.coursePlans.map((item) => item.id));
-    const entries = job.bestEntries.filter(
-      (entry) =>
-        planIds.has(entry.coursePlanId) &&
-        classIds.has(entry.classId) &&
-        teacherIds.has(entry.teacherId) &&
-        roomIds.has(entry.roomId) &&
-        slotIds.has(entry.slotId),
-    );
+    // 长时任务的条目来自求解器原始输出：未指定教师的计划携带合成教师 id
+    // （__unassigned__:<planId>），必须先还原成空教师再校验，否则这些课时
+    // 会被当成"引用了不存在的教师"整批丢掉，长任务永远显示"未排满"。
+    const entries = job.bestEntries
+      .map((entry) => (isUnassignedTeacherId(entry.teacherId) ? { ...entry, teacherId: '' } : entry))
+      .filter(
+        (entry) =>
+          planIds.has(entry.coursePlanId) &&
+          classIds.has(entry.classId) &&
+          (!entry.teacherId || teacherIds.has(entry.teacherId)) &&
+          roomIds.has(entry.roomId) &&
+          slotIds.has(entry.slotId),
+      );
     const dropped = job.bestEntries.length - entries.length;
     if (entries.length === 0) {
       setError('长时任务的最佳解与当前工作区数据不匹配（可能数据在任务期间被修改），无法载入');

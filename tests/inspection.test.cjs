@@ -422,3 +422,78 @@ test('paired odd/even plans must share a slot', async () => {
   input.entries[1] = { ...input.entries[1], slotId: 'd1-p1' };
   assert.equal(inspectTimetable(input).issues.filter((item) => item.category === 'PAIR_SLOT').length, 0);
 });
+
+test('未指定教师的课不算「引用了不存在的资源」，也不阻塞发布', async () => {
+  const { inspectTimetable } = await loadInspection();
+  const input = baseInput();
+  // 自习计划允许不指定教师：求解时用合成教师占位，回填后 teacherId 为空。
+  input.coursePlans = [
+    ...input.coursePlans,
+    { id: 'p5', classId: 'c1', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+  ];
+  input.entries = [
+    ...input.entries,
+    { id: 'e5', coursePlanId: 'p5', classId: 'c1', teacherId: '', roomId: 'r1', slotId: 'd2-p2' },
+  ];
+  const report = inspectTimetable(input);
+  const missing = report.issues.filter((issue) => issue.category === 'MISSING_REFERENCE');
+  assert.deepEqual(missing, [], '空教师不是缺失引用：' + JSON.stringify(missing));
+  assert.equal(report.summary.unplaced, 0, '空教师条目应计入已排');
+  assert.equal(report.summary.hard, 0);
+  assert.equal(report.ok, true);
+});
+
+test('两节未指定教师的课排在同一时段不算教师冲突', async () => {
+  const { inspectTimetable } = await loadInspection();
+  const input = baseInput();
+  input.coursePlans = [
+    { id: 'p1', classId: 'c1', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+    { id: 'p2', classId: 'c2', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+  ];
+  input.entries = [
+    { id: 'e1', coursePlanId: 'p1', classId: 'c1', teacherId: '', roomId: 'r1', slotId: 'd1-p1' },
+    { id: 'e2', coursePlanId: 'p2', classId: 'c2', teacherId: '', roomId: 'r2', slotId: 'd1-p1' },
+  ];
+  const report = inspectTimetable(input);
+  assert.equal(report.issues.filter((issue) => issue.category === 'TEACHER_CONFLICT').length, 0);
+  assert.equal(report.summary.hard, 0);
+});
+
+test('教师类规则不对未指定教师的课生效', async () => {
+  const { inspectTimetable } = await loadInspection();
+  const input = baseInput();
+  input.classes = [
+    { id: 'c1', name: '一班', size: 30 },
+    { id: 'c2', name: '二班', size: 30 },
+    { id: 'c3', name: '三班', size: 30 },
+  ];
+  input.coursePlans = [
+    { id: 'p1', classId: 'c1', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+    { id: 'p2', classId: 'c2', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+    { id: 'p3', classId: 'c3', subjectId: 's1', teacherId: '', weeklyPeriods: 1 },
+  ];
+  input.entries = [
+    { id: 'e1', coursePlanId: 'p1', classId: 'c1', teacherId: '', roomId: 'r1', slotId: 'd1-p1' },
+    { id: 'e2', coursePlanId: 'p2', classId: 'c2', teacherId: '', roomId: 'r2', slotId: 'd1-p2' },
+    { id: 'e3', coursePlanId: 'p3', classId: 'c3', teacherId: '', roomId: 'r1', slotId: 'd1-p2' },
+  ];
+  input.rules = [{
+    id: 'rule-1', kind: 'TEACHER_MAX_DAILY', scope: { type: 'all' }, time: { type: 'all' },
+    importance: 'must', params: { maxPerDay: 1 }, enabled: true, note: '', createdAt: '2026-01-01T00:00:00.000Z', source: 'manual',
+  }];
+  const report = inspectTimetable(input);
+  const teacherRule = report.issues.filter((issue) => issue.title.includes('上限'));
+  assert.deepEqual(teacherRule, [], '未指定教师不应触发教师每日上限');
+  assert.equal(report.summary.hard, 0);
+});
+
+test('教师时间表里显式写了空教师也不会误报不可用', async () => {
+  const { inspectTimetable } = await loadInspection();
+  const input = baseInput();
+  input.unavailableSlots = [{ teacherId: '', slotId: 'd1-p1' }];
+  input.coursePlans = [{ id: 'p1', classId: 'c1', subjectId: 's1', teacherId: '', weeklyPeriods: 1 }];
+  input.entries = [{ id: 'e1', coursePlanId: 'p1', classId: 'c1', teacherId: '', roomId: 'r1', slotId: 'd1-p1' }];
+  const report = inspectTimetable(input);
+  assert.equal(report.issues.filter((issue) => issue.category === 'TEACHER_UNAVAILABLE').length, 0);
+  assert.equal(report.summary.hard, 0);
+});

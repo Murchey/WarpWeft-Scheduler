@@ -227,7 +227,8 @@ export function inspectTimetable(input: InspectionInput): InspectionReport {
   };
 
   const className = (id: string) => classes.get(id)?.name ?? '未知班级';
-  const teacherName = (id: string) => teachers.get(id)?.name ?? '未知教师';
+  // 教学计划允许不指定教师（「未指定教师」）；空 id 不是"引用了不存在的教师"。
+  const teacherName = (id: string) => (id ? teachers.get(id)?.name ?? '未知教师' : '未指定教师');
   const roomName = (id: string) => rooms.get(id)?.name ?? '未知教室';
   const subjectName = (id: string) => subjects.get(id)?.name ?? '未知学科';
   const slotLabel = (id: string) => slots.get(id)?.label ?? '未知时段';
@@ -247,7 +248,9 @@ export function inspectTimetable(input: InspectionInput): InspectionReport {
     } else {
       if (!plans.has(entry.coursePlanId)) problems.push('教学计划');
       if (!classes.has(entry.classId)) problems.push('班级');
-      if (!teachers.has(entry.teacherId)) problems.push('教师');
+      // 空白教师是合法状态（计划里「教师（选填）」留空 = 未指定），
+      // 求解时用合成教师占位、回填时清空；这里不能当成"引用了不存在的资源"。
+      if (entry.teacherId && !teachers.has(entry.teacherId)) problems.push('教师');
       if (!rooms.has(entry.roomId)) problems.push('教室');
       if (!slots.has(entry.slotId)) problems.push('时间段');
     }
@@ -341,9 +344,11 @@ export function inspectTimetable(input: InspectionInput): InspectionReport {
     );
   }
   for (const [key, group] of groupBy((entry) => 'teacher|' + entry.teacherId + '|' + entry.slotId)) {
+    const [teacherId, slotId] = key.split('|').slice(1);
+    // 未指定教师的一节课不占用任何教师时段，不能把它们归到同一个桶里互相判冲突。
+    if (!teacherId) continue;
     const clashing = overlapping(group);
     if (clashing.length <= 1) continue;
-    const [teacherId, slotId] = key.split('|').slice(1);
     issue(
       'TEACHER_CONFLICT',
       'hard',
@@ -389,7 +394,8 @@ export function inspectTimetable(input: InspectionInput): InspectionReport {
     if (!entry.groupId) {
       entriesByPlan.set(plan.id, [...(entriesByPlan.get(plan.id) ?? []), entry]);
     }
-    if (unavailable.has(entry.teacherId + '|' + entry.slotId)) {
+    // 未指定教师没有"不可用时间"可言；空 id 恰好命中一条脏数据时也不该报冲突。
+    if (entry.teacherId && unavailable.has(entry.teacherId + '|' + entry.slotId)) {
       const key = entry.teacherId + '|' + entry.slotId;
       unavailableBySlot.set(key, [...(unavailableBySlot.get(key) ?? []), entry]);
     }
@@ -585,7 +591,8 @@ export function inspectTimetable(input: InspectionInput): InspectionReport {
     };
     if (rule.kind === 'TEACHER_MAX_DAILY' || rule.kind === 'TEACHER_MAX_CONSECUTIVE') {
       const byTeacherDay = new Map<string, { teacherId: string; day: number; items: typeof matched }>();
-      for (const item of matched) {
+      // 教师类规则只对指定了教师的课生效：未指定教师的课不属于任何一位教师。
+      for (const item of matched.filter((item) => item.entry.teacherId)) {
         const key = item.entry.teacherId + '|' + item.slot.day;
         const bucket = byTeacherDay.get(key);
         if (bucket) bucket.items.push(item);
@@ -729,7 +736,7 @@ export function inspectTimetable(input: InspectionInput): InspectionReport {
     if (rule.kind === 'TEACHER_FREE_HALF_DAY') {
       const minimum = number('minFreeHalfDays', 1);
       const perTeacher = new Map<string, Map<number, number[]>>();
-      for (const item of matched) {
+      for (const item of matched.filter((item) => item.entry.teacherId)) {
         const byDay = perTeacher.get(item.entry.teacherId) ?? new Map<number, number[]>();
         const periods = byDay.get(item.slot.day) ?? [];
         periods.push(item.slot.period);

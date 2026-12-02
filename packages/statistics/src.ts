@@ -146,7 +146,8 @@ export function buildStats(input: StatsInput): StatsReport {
     if (existing) return existing;
     const row: TeacherRow = {
       id: teacherId,
-      name: teachers.get(teacherId)?.name ?? teacherId,
+      // 未指定教师的计划（教学计划「教师」留空）会聚成一行；空字符串不能当名字显示。
+      name: teacherId ? teachers.get(teacherId)?.name ?? teacherId : '未指定教师',
       planned: 0,
       placed: 0,
       missing: 0,
