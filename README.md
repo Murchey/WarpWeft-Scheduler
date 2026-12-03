@@ -281,7 +281,9 @@ Linux 部署包自带 Node 侧全部依赖、Java 求解器、systemd 单元、�
 
 ### GitHub Actions 自动打包（.github/workflows/release.yml）
 
-推一个 `v*` 标签就会自动构建三端产物并创建 Release：
+两种发版入口，构建的内容完全一样：
+
+**A. 推标签（推荐，可追溯）**
 
 ~~~powershell
 # 1) 先改 package.json 的 version（例如 0.1.2）
@@ -290,6 +292,17 @@ git tag v0.1.2
 git push origin v0.1.2
 ~~~
 
+**B. 手动触发**：Actions → build-and-release → Run workflow，会询问：
+
+| 输入 | 说明 |
+| --- | --- |
+| `tag` | 发布标签，如 `v0.1.2`；**留空**则按 `package.json` 版本自动生成 `v<版本>`。标签不存在时自动在本次构建的提交上创建；已存在但指向别的提交会直接失败，避免发错版本 |
+| `title` | Release 标题，留空用「WarpWeft Scheduler <标签>」 |
+| `publish` | 勾选（默认）才创建 Release；取消则只构建，产物留在 Actions Artifacts |
+| `draft` / `prerelease` | 存草稿 / 标记预发布 |
+
+手动运行时如果拿不准，先取消 `publish` 跑一次，确认产物没问题再正式发。
+
 工作流做四件事：
 
 | Job | 触发 | 内容 |
@@ -297,9 +310,9 @@ git push origin v0.1.2
 | `verify` | 所有触发（含 PR） | JDK 21 + Node 22，`npm ci` → `npm run build` → `node --test` |
 | `windows` | 非 PR | `electron-builder --win --x64 --publish never`，产出 NSIS 安装包 |
 | `linux` | 非 PR | `npm run dist:linux`，产出纯服务端包与网页版包（含 `.sha256`） |
-| `release` | 仅 `v*` 标签 | 校验标签与 `package.json` 版本一致 → 生成 `SHA256SUMS.txt` → 创建 Release 并上传 |
+| `release` | `v*`/`V*` 标签，或手动运行且勾选 `publish` | 校验标签与 `package.json` 版本一致 → 生成 `SHA256SUMS.txt` → 创建 Release 并上传 |
 
-手动运行（workflow_dispatch）只构建、把产物留在 Actions Artifacts 里，不创建 Release；PR 只跑测试。CI 里**故意不调用** `build_appliction.bat`：那个脚本会给本机写 npmmirror 镜像地址，CI 直接调 electron-builder 走官方源，并显式 `--publish never`，避免在带标签的 CI 上被自动发布。
+PR 只跑测试，不打安装包。CI 里**故意不调用** `build_appliction.bat`：那个脚本会给本机写 npmmirror 镜像地址，CI 直接调 electron-builder 走官方源，并显式 `--publish never`，避免在带标签的 CI 上被自动发布。
 
 安装包目前**未做代码签名**（Windows SmartScreen 会提示），要签名需在仓库 Secrets 里配置证书并给工作流加签名步骤。
 

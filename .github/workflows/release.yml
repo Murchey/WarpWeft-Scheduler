@@ -1,14 +1,15 @@
 # WarpWeft Scheduler · 构建与发布
 #
 # 触发方式：
-#   - 推送 v* 标签（例如 v0.1.2）：构建三端产物并创建 GitHub Release
-#   - 手动运行（workflow_dispatch）：只构建、上传 Actions 产物，不发布
+#   - 推送 v* / V* 标签：构建三端产物并创建 GitHub Release
+#   - 手动运行（workflow_dispatch）：填标签与标题（留空则按 package.json 版本生成），
+#     勾选 publish 时建 Release，取消勾选则只构建、产物留在 Actions Artifacts
 #   - Pull Request 到 main：只跑测试与类型检查，不打包（保持 PR 反馈快）
 #
-# 发版步骤：
-#   1. 改 package.json 的 version 与 data-schema.json（如需）
-#   2. git tag v0.1.2 && git push origin v0.1.2
-#   3. 等待 Actions 完成，Release 里会出现安装包、两个 Linux 包与 SHA256SUMS.txt
+# 发版步骤（两种都行）：
+#   A. 打标签：改 package.json 的 version → git tag v0.1.2 → git push origin v0.1.2
+#   B. 手动：Actions → build-and-release → Run workflow，填 tag（如 v0.1.2）与标题
+#      标签不存在时会在本次构建的提交上自动创建；已存在但指向别的提交则直接失败
 #
 # 产物：
 #   Windows  WarpWeft Scheduler Setup <版本>.exe（NSIS 安装包，未签名）
@@ -25,11 +26,34 @@ name: build-and-release
 on:
   push:
     tags:
+      # 仓库里历史标签是大写 V（V0.1.0 / V0.1.1），两种都接受
       - 'v*'
+      - 'V*'
   pull_request:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布标签（如 v0.1.2）。留空则按 package.json 版本自动生成 v<版本>'
+        required: false
+        default: ''
+      title:
+        description: 'Release 标题。留空则用「WarpWeft Scheduler <标签>」'
+        required: false
+        default: ''
+      publish:
+        description: '构建完成后创建 Release（取消勾选则只构建，产物留在 Actions Artifacts；已存在同标签 Release 时会更新它）'
+        type: boolean
+        default: true
+      draft:
+        description: '存为草稿（只有维护者可见，确认后再手动发布）'
+        type: boolean
+        default: false
+      prerelease:
+        description: '标记为预发布（测试版用）'
+        type: boolean
+        default: false
 
 # 同一分支/标签只保留最新一次运行，避免重复打包抢占产物
 concurrency:
@@ -179,7 +203,11 @@ jobs:
   release:
     name: 发布 GitHub Release
     needs: [windows, linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 两条入口：推送 v* 标签自动发布；手动运行时勾选 publish 才发布
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      startsWith(github.ref, 'refs/tags/V') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -195,16 +223,62 @@ jobs:
           name: linux-packages
           path: release-assets/linux
 
-      # 标签与 package.json 不一致时直接失败，避免发布出错误版本的产物
-      - name: 校验标签与版本号
+      # 标签与标题在两种入口下取值不同，统一在这里算好再往下用
+      - name: 解析发布标签与标题
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TITLE: ${{ inputs.title }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           pkg="$(node -p "require('./package.json').version")"
-          echo "tag=$tag package=$pkg"
-          if [ "$tag" != "$pkg" ]; then
-            echo "::error::标签 $GITHUB_REF_NAME 与 package.json 版本 $pkg 不一致"
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            # 手动运行：用输入的标签；留空则按 package.json 版本生成
+            tag="${INPUT_TAG:-v$pkg}"
+          fi
+          case "$tag" in
+            v*|V*) ;;
+            *) echo "::error::标签必须以 v 或 V 开头，例如 v$pkg（当前：$tag）"; exit 1 ;;
+          esac
+          version="${tag#[vV]}"
+          if [ "$version" != "$pkg" ]; then
+            echo "::error::标签 $tag 与 package.json 版本 $pkg 不一致；请先把 package.json 改成 $version 再发布"
             exit 1
           fi
+          title="${INPUT_TITLE:-WarpWeft Scheduler $tag}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          echo "发布标签：$tag"
+          echo "发布标题：$title"
+
+      # 手动发布时标签可能还不存在：在本次构建的提交上打一个，避免发布到别处的 HEAD
+      - name: 确保标签存在且指向本次构建
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          head_sha="$(git rev-parse HEAD)"
+          # ^{} 把附注标签解引用到提交；轻量标签直接返回提交
+          remote_sha="$(git ls-remote origin "refs/tags/$TAG^{}" | awk '{print $1}')"
+          if [ -z "$remote_sha" ]; then
+            remote_sha="$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')"
+          fi
+          if [ -n "$remote_sha" ]; then
+            if [ "$remote_sha" != "$head_sha" ]; then
+              echo "::error::标签 $TAG 已存在但指向 $remote_sha，与本次构建的 $head_sha 不一致；请从该标签重新运行，或用新的版本号"
+              exit 1
+            fi
+            echo "标签已存在且指向本次构建：$TAG"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # 轻量标签：ls-remote 直接给出提交哈希，避免附注标签再解引用
+          git tag "$TAG"
+          git push origin "$TAG"
+          echo "已创建标签：$TAG → $head_sha"
 
       - name: 生成 SHA256SUMS
         run: |
@@ -215,7 +289,10 @@ jobs:
       - name: 创建 Release 并上传产物
         uses: softprops/action-gh-release@v2
         with:
-          name: WarpWeft Scheduler ${{ github.ref_name }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          draft: ${{ inputs.draft || false }}
+          prerelease: ${{ inputs.prerelease || false }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
