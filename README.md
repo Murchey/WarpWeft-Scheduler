@@ -279,6 +279,30 @@ dist/
 
 Linux 部署包自带 Node 侧全部依赖、Java 求解器、systemd 单元、安装 / 卸载 / 验证脚本、Nginx 示例，**以及产品官网静态站点（dist/site，含 site-config.json）**，服务器上**不需要 npm install，也不需要 Electron**，装完即可直接访问官网与运行状态面板。构建脚本会对站点文件做硬断言，缺任何一个都不产出包。安装后 `verify.sh` 会核对运行中服务与安装包清单（版本、schema、capabilities、资源哈希），避免 UI 与 API 版本漂移。
 
+### GitHub Actions 自动打包（.github/workflows/release.yml）
+
+推一个 `v*` 标签就会自动构建三端产物并创建 Release：
+
+~~~powershell
+# 1) 先改 package.json 的 version（例如 0.1.2）
+# 2) 提交后打标签并推送标签
+git tag v0.1.2
+git push origin v0.1.2
+~~~
+
+工作流做四件事：
+
+| Job | 触发 | 内容 |
+| --- | --- | --- |
+| `verify` | 所有触发（含 PR） | JDK 21 + Node 22，`npm ci` → `npm run build` → `node --test` |
+| `windows` | 非 PR | `electron-builder --win --x64 --publish never`，产出 NSIS 安装包 |
+| `linux` | 非 PR | `npm run dist:linux`，产出纯服务端包与网页版包（含 `.sha256`） |
+| `release` | 仅 `v*` 标签 | 校验标签与 `package.json` 版本一致 → 生成 `SHA256SUMS.txt` → 创建 Release 并上传 |
+
+手动运行（workflow_dispatch）只构建、把产物留在 Actions Artifacts 里，不创建 Release；PR 只跑测试。CI 里**故意不调用** `build_appliction.bat`：那个脚本会给本机写 npmmirror 镜像地址，CI 直接调 electron-builder 走官方源，并显式 `--publish never`，避免在带标签的 CI 上被自动发布。
+
+安装包目前**未做代码签名**（Windows SmartScreen 会提示），要签名需在仓库 Secrets 里配置证书并给工作流加签名步骤。
+
 ## 官网（website/）
 
 官网是独立于应用的 Vite 入口：

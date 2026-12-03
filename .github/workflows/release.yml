@@ -1,0 +1,225 @@
+# WarpWeft Scheduler · 构建与发布
+#
+# 触发方式：
+#   - 推送 v* 标签（例如 v0.1.2）：构建三端产物并创建 GitHub Release
+#   - 手动运行（workflow_dispatch）：只构建、上传 Actions 产物，不发布
+#   - Pull Request 到 main：只跑测试与类型检查，不打包（保持 PR 反馈快）
+#
+# 发版步骤：
+#   1. 改 package.json 的 version 与 data-schema.json（如需）
+#   2. git tag v0.1.2 && git push origin v0.1.2
+#   3. 等待 Actions 完成，Release 里会出现安装包、两个 Linux 包与 SHA256SUMS.txt
+#
+# 产物：
+#   Windows  WarpWeft Scheduler Setup <版本>.exe（NSIS 安装包，未签名）
+#   Linux    warpweft-linux-server-<版本>.tar.gz（官网 + 监控 + API）
+#            warpweft-linux-webapp-<版本>.tar.gz（排课界面静态包）
+#            两者各自的 .sha256
+#
+# 为什么不用 build_appliction.bat：
+#   那个脚本是给本机交互式构建用的，会写入 npmmirror 镜像地址；
+#   CI 里直接调 electron-builder，走官方下载源，并显式 --publish never，
+#   避免 electron-builder 在带标签的 CI 上尝试自动发布。
+name: build-and-release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+# 同一分支/标签只保留最新一次运行，避免重复打包抢占产物
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22'
+  # electron-builder 在 CI 上默认不做代码签名；这里再显式关掉自动探测
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  verify:
+    name: 测试与类型检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装依赖
+        run: npm ci
+
+      # npm run build 的 prebuild 会先编译 Java 求解器，再 tsc + vite build
+      - name: 构建渲染层与 Java 求解器
+        run: npm run build
+
+      - name: 运行测试
+        run: node --test tests/*.test.cjs
+        env:
+          # 测试直接 import .ts，Node 22 需要开启类型擦除
+          NODE_OPTIONS: --experimental-strip-types
+
+  windows:
+    name: Windows 安装包
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 缓存 Electron 与 electron-builder 下载
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-win-${{ hashFiles('package-lock.json') }}
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建渲染层与 Java 求解器
+        run: npm run build
+
+      - name: 打包 NSIS 安装包
+        run: npx electron-builder --win --x64 --publish never --config.directories.output=build/release
+
+      - name: 校验产物
+        shell: pwsh
+        run: |
+          $installers = Get-ChildItem -Path 'build/release' -Filter '*.exe' -File
+          if (-not $installers) { throw '未生成安装包：build/release/*.exe' }
+          if (-not (Test-Path 'build/release/win-unpacked')) { throw '缺少免安装目录 build/release/win-unpacked' }
+          $installers | ForEach-Object { "产物：{0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: build/release/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Linux 部署包
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 缓存 Electron 与 electron-builder 下载
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-linux-${{ hashFiles('package-lock.json') }}
+
+      - name: 安装依赖
+        run: npm ci
+
+      # dist:linux 会自己跑 npm run build 与 build:site，再打两个 tar.gz
+      - name: 构建服务端包与网页版包
+        run: npm run dist:linux
+
+      - name: 校验产物
+        run: |
+          ls -l dist/linux/
+          test -n "$(ls dist/linux/warpweft-linux-server-*.tar.gz 2>/dev/null)" || { echo '缺少纯服务端包'; exit 1; }
+          test -n "$(ls dist/linux/warpweft-linux-webapp-*.tar.gz 2>/dev/null)" || { echo '缺少网页版应用包'; exit 1; }
+          test -n "$(ls dist/linux/*.sha256 2>/dev/null)" || { echo '缺少校验文件'; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/linux/*.tar.gz
+            dist/linux/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: 发布 GitHub Release
+    needs: [windows, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release-assets/windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: release-assets/linux
+
+      # 标签与 package.json 不一致时直接失败，避免发布出错误版本的产物
+      - name: 校验标签与版本号
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          echo "tag=$tag package=$pkg"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::标签 $GITHUB_REF_NAME 与 package.json 版本 $pkg 不一致"
+            exit 1
+          fi
+
+      - name: 生成 SHA256SUMS
+        run: |
+          cd release-assets
+          find . -type f ! -name 'SHA256SUMS.txt' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 创建 Release 并上传产物
+        uses: softprops/action-gh-release@v2
+        with:
+          name: WarpWeft Scheduler ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/windows/*.exe
+            release-assets/linux/*.tar.gz
+            release-assets/linux/*.sha256
+            release-assets/SHA256SUMS.txt
